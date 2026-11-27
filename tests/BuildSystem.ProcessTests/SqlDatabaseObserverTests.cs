@@ -73,6 +73,61 @@ public sealed class SqlDatabaseObserverTests
     }
 
     [Fact]
+    public async Task Recovery_observation_reads_catalog_identity_in_one_parameterized_lookup()
+    {
+        var scope = Scope();
+        var identity = new SqlDatabaseRecoveryIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var connection = new FakeConnection(Identity(), Table([.. Row(scope.ExpectedDatabaseName),
+            identity.DatabaseGuid, identity.FamilyGuid, identity.RecoveryForkGuid]));
+        var result = await Observer(connection).ObserveRecoveryIdentityAsync(scope);
+        Assert.Equal(identity, result.RecoveryIdentity);
+        Assert.Equal(SqlDatabaseObservation.Present, result.Presence.Observation);
+        Assert.Equal(scope, result.Presence.Scope);
+        Assert.Equal(2, connection.Commands.Count);
+        var lookup = connection.Commands[1];
+        Assert.Contains("LEFT JOIN sys.database_recovery_status AS r ON r.database_id = d.database_id", lookup.CommandText);
+        Assert.EndsWith("WHERE d.name = @databaseName", lookup.CommandText);
+        var parameter = Assert.IsAssignableFrom<DbParameter>(Assert.Single(lookup.Parameters.Cast<object>()));
+        Assert.Equal(scope.ExpectedDatabaseName, parameter.Value);
+        Assert.Equal(DbType.String, parameter.DbType);
+        Assert.Equal(128, parameter.Size);
+    }
+
+    [Fact]
+    public async Task Recovery_observation_distinguishes_no_row_from_incomplete_or_noncanonical_rows()
+    {
+        var scope = Scope();
+        var empty = Table([.. Row(scope.ExpectedDatabaseName), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()]);
+        empty.Rows.Clear();
+        var absent = await Observer(new(Identity(), empty)).ObserveRecoveryIdentityAsync(scope);
+        Assert.Equal(SqlDatabaseObservation.Absent, absent.Presence.Observation);
+        Assert.Null(absent.RecoveryIdentity);
+
+        object?[] valid = [.. Row(scope.ExpectedDatabaseName), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        for (var column = 4; column < valid.Length; column++)
+        foreach (var bad in new object?[] { null, Guid.Empty, Guid.NewGuid().ToString("D") })
+        {
+            var row = (object?[])valid.Clone();
+            row[column] = bad;
+            await Reject(new(Identity(), Table(row)));
+        }
+        await Reject(new(Identity(), Table([scope.ExpectedDatabaseName.ToUpperInvariant(), .. valid[1..]])));
+        await Reject(new(Identity(), Table([.. Row(scope.ExpectedDatabaseName, "OFFLINE"), .. valid[4..]])));
+        await Reject(new(Identity(), Table(valid, valid)));
+        await Reject(new(Identity(), Table(valid)) { ExtraResultsAtPresence = true });
+        await Reject(new(Identity(), Table())); // Empty result with the wrong schema.
+        await Reject(new(Table(["wrong-host", "MSSQLSERVER", 1]), Table(valid)));
+
+        async Task Reject(FakeConnection connection)
+        {
+            var error = await Assert.ThrowsAsync<SqlDatabaseObservationException>(
+                () => Observer(connection).ObserveRecoveryIdentityAsync(scope));
+            Assert.Equal("SqlDatabaseObservationUnavailable", error.Code);
+            Assert.Null(error.InnerException);
+        }
+    }
+
+    [Fact]
     public async Task SuccessfulEmptyLookupMeansAbsent()
     {
         var result = await Observer(new(Identity(), Table())).ObserveAsync(Scope());

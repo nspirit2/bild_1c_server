@@ -46,6 +46,23 @@ public sealed class SqlDatabaseObservationResult
     public override string ToString() => "SqlDatabaseObservationResult [details omitted]";
 }
 
+/// <summary>Recovery catalog identifiers observed together with the database row. Not an ownership marker.</summary>
+public sealed record SqlDatabaseRecoveryIdentity(Guid DatabaseGuid, Guid FamilyGuid, Guid RecoveryForkGuid)
+{
+    public override string ToString() => "SqlDatabaseRecoveryIdentity [details omitted]";
+}
+
+/// <summary>A point-in-time diagnostic. A present result always has a complete recovery identity.</summary>
+public sealed class SqlDatabaseRecoveryObservation
+{
+    internal SqlDatabaseRecoveryObservation(SqlDatabaseObservationResult presence, SqlDatabaseRecoveryIdentity? recoveryIdentity)
+        => (Presence, RecoveryIdentity) = (presence, recoveryIdentity);
+
+    public SqlDatabaseObservationResult Presence { get; }
+    public SqlDatabaseRecoveryIdentity? RecoveryIdentity { get; }
+    public override string ToString() => "SqlDatabaseRecoveryObservation [not authority; details omitted]";
+}
+
 /// <summary>Fixed, redacted failure; provider messages and connection details are never propagated.</summary>
 public sealed class SqlDatabaseObservationException : Exception
 {
@@ -64,6 +81,12 @@ public sealed class SqlDatabaseObserver
 {
     public const string IdentitySql = "SELECT CONVERT(nvarchar(128),SERVERPROPERTY('MachineName')) MachineName, COALESCE(CONVERT(nvarchar(128),SERVERPROPERTY('InstanceName')),N'MSSQLSERVER') InstanceName, CONVERT(int,IS_SRVROLEMEMBER(N'sysadmin')) HasCompleteVisibility";
     public const string PresenceSql = "SELECT name,database_id,create_date,state_desc FROM sys.databases WHERE name = @databaseName";
+    private const string RecoveryIdentitySql = """
+        SELECT d.name,d.database_id,d.create_date,d.state_desc,r.database_guid,r.family_guid,r.recovery_fork_guid
+        FROM sys.databases AS d
+        LEFT JOIN sys.database_recovery_status AS r ON r.database_id = d.database_id
+        WHERE d.name = @databaseName
+        """;
     private static readonly HashSet<string> States = new(StringComparer.Ordinal)
     {
         "ONLINE", "OFFLINE", "RESTORING", "RECOVERING", "RECOVERY_PENDING", "SUSPECT",
@@ -92,7 +115,15 @@ public sealed class SqlDatabaseObserver
     }
 
     public async Task<SqlDatabaseObservationResult> ObserveAsync(SqlDatabaseObservationScope scope,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        (await ObserveCoreAsync(scope, includeRecoveryIdentity: false, cancellationToken).ConfigureAwait(false)).Presence;
+
+    /// <summary>Reads additional SQL catalog identity without changing the legacy presence check or granting authority.</summary>
+    public Task<SqlDatabaseRecoveryObservation> ObserveRecoveryIdentityAsync(SqlDatabaseObservationScope scope,
+        CancellationToken cancellationToken = default) => ObserveCoreAsync(scope, includeRecoveryIdentity: true, cancellationToken);
+
+    private async Task<SqlDatabaseRecoveryObservation> ObserveCoreAsync(SqlDatabaseObservationScope scope,
+        bool includeRecoveryIdentity, CancellationToken cancellationToken)
     {
         // All caller-controlled data is validated before invoking the trusted factory.
         if (scope is null || scope.FencingToken <= 0 ||
@@ -144,7 +175,7 @@ public sealed class SqlDatabaseObserver
 
             await using (var command = connection.CreateCommand())
             {
-                command.CommandText = PresenceSql;
+                command.CommandText = includeRecoveryIdentity ? RecoveryIdentitySql : PresenceSql;
                 command.CommandType = CommandType.Text;
                 command.CommandTimeout = timeoutSeconds;
                 var parameter = command.CreateParameter();
@@ -154,22 +185,33 @@ public sealed class SqlDatabaseObserver
                 parameter.Value = scope.ExpectedDatabaseName;
                 command.Parameters.Add(parameter);
                 await using var reader = await command.ExecuteReaderAsync(linked.Token).ConfigureAwait(false);
-                if (reader.FieldCount != 4) throw Unavailable();
+                if (reader.FieldCount != (includeRecoveryIdentity ? 7 : 4)) throw Unavailable();
                 if (!await reader.ReadAsync(linked.Token).ConfigureAwait(false))
                 {
                     if (await reader.NextResultAsync(linked.Token).ConfigureAwait(false)) throw Unavailable();
                     CheckDeadline();
-                    return new SqlDatabaseObservationResult(scope, null);
+                    return new(new SqlDatabaseObservationResult(scope, null), null);
                 }
                 CheckDeadline();
-                if (reader.FieldCount != 4 || reader.GetValue(0) is not string name ||
+                if (reader.GetValue(0) is not string name ||
                     reader.GetValue(1) is not int id || reader.GetValue(2) is not DateTime created ||
                     reader.GetValue(3) is not string state || !ValidIdentifier(name) || id <= 0 ||
-                    created == default || !States.Contains(state) ||
-                    await reader.ReadAsync(linked.Token).ConfigureAwait(false) ||
+                    created == default || !States.Contains(state)) throw Unavailable();
+                SqlDatabaseRecoveryIdentity? recovery = null;
+                if (includeRecoveryIdentity)
+                {
+                    // A row matched by server collation is a presence conflict, but is not an
+                    // exact continuity candidate. Missing recovery catalog metadata is not absence.
+                    if (!string.Equals(name, scope.ExpectedDatabaseName, StringComparison.Ordinal) || state != "ONLINE" ||
+                        reader.GetValue(4) is not Guid databaseGuid || databaseGuid == Guid.Empty ||
+                        reader.GetValue(5) is not Guid familyGuid || familyGuid == Guid.Empty ||
+                        reader.GetValue(6) is not Guid forkGuid || forkGuid == Guid.Empty) throw Unavailable();
+                    recovery = new(databaseGuid, familyGuid, forkGuid);
+                }
+                if (await reader.ReadAsync(linked.Token).ConfigureAwait(false) ||
                     await reader.NextResultAsync(linked.Token).ConfigureAwait(false)) throw Unavailable();
                 CheckDeadline();
-                return new SqlDatabaseObservationResult(scope, new SqlDatabaseObservedIdentity(name, id, created, state));
+                return new(new SqlDatabaseObservationResult(scope, new SqlDatabaseObservedIdentity(name, id, created, state)), recovery);
             }
         }
         catch { throw Unavailable(); }
