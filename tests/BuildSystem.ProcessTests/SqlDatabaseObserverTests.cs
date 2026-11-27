@@ -94,6 +94,49 @@ public sealed class SqlDatabaseObserverTests
     }
 
     [Fact]
+    public async Task Compare_recovery_snapshots_requires_same_scope_distinct_ids_and_exact_catalog_values()
+    {
+        var scope = Scope();
+        var next = scope with { ObservationId = Guid.NewGuid() };
+        object?[] row = [.. Row(scope.ExpectedDatabaseName), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        var baseline = await Observe(scope, row);
+        Assert.Equal(SqlRecoveryIdentityComparisonResult.CatalogMatches,
+            SqlRecoveryIdentityComparison.Compare(baseline, await Observe(next, row)));
+        Assert.Equal(SqlRecoveryIdentityComparisonResult.Unavailable, SqlRecoveryIdentityComparison.Compare(null, baseline));
+        var empty = Table(row);
+        empty.Rows.Clear();
+        var absent = await Observer(new(Identity(), empty)).ObserveRecoveryIdentityAsync(next);
+        Assert.Equal(SqlRecoveryIdentityComparisonResult.Unavailable, SqlRecoveryIdentityComparison.Compare(baseline, absent));
+        Assert.Equal(SqlRecoveryIdentityComparisonResult.ReusedObservationId, SqlRecoveryIdentityComparison.Compare(baseline, baseline));
+
+        foreach (var wrong in new[] { next with { OperationId = Guid.NewGuid() }, next with { FencingToken = 2 },
+            next with { TargetIncarnationId = Guid.NewGuid() } })
+            Assert.Equal(SqlRecoveryIdentityComparisonResult.ScopeMismatch,
+                SqlRecoveryIdentityComparison.Compare(baseline, await Observe(wrong, row)));
+
+        var otherEndpoint = next with { SqlServerId = Guid.NewGuid(), EndpointMappingId = Guid.NewGuid() };
+        var otherObserver = new SqlDatabaseObserver(() => new FakeConnection(Identity(), Table(row)), new()
+        {
+            CanonicalSqlServerId = otherEndpoint.SqlServerId, EndpointMappingId = otherEndpoint.EndpointMappingId,
+            ExpectedMachineName = "operator-host", TimeoutSeconds = 10
+        });
+        Assert.Equal(SqlRecoveryIdentityComparisonResult.ScopeMismatch,
+            SqlRecoveryIdentityComparison.Compare(baseline, await otherObserver.ObserveRecoveryIdentityAsync(otherEndpoint)));
+
+        foreach (var (column, value) in new (int, object)[] { (1, 8), (2, new DateTime(2025, 1, 3)),
+            (4, Guid.NewGuid()), (5, Guid.NewGuid()), (6, Guid.NewGuid()) })
+        {
+            var changed = (object?[])row.Clone();
+            changed[column] = value;
+            Assert.Equal(SqlRecoveryIdentityComparisonResult.CatalogChanged,
+                SqlRecoveryIdentityComparison.Compare(baseline, await Observe(next, changed)));
+        }
+
+        static Task<SqlDatabaseRecoveryObservation> Observe(SqlDatabaseObservationScope scope, object?[] row) =>
+            Observer(new(Identity(), Table(row))).ObserveRecoveryIdentityAsync(scope);
+    }
+
+    [Fact]
     public async Task Recovery_observation_distinguishes_no_row_from_incomplete_or_noncanonical_rows()
     {
         var scope = Scope();
