@@ -251,6 +251,50 @@ public sealed class TargetRegistrationAssessmentTests
         }
     }
 
+    [Fact]
+    public async Task Recovery_check_correlates_registration_and_same_current_sql_read_with_baseline()
+    {
+        var expected = Scope();
+        var scope = SqlScope(expected);
+        var rac = Rac(expected);
+        var guids = new SqlDatabaseRecoveryIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var baseline = await Recovery(scope with { ObservationId = Guid.NewGuid() }, guids);
+        var current = await Recovery(scope, guids);
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.CatalogMatches, Check(baseline, current));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.Unavailable, Check(null, current));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.Unavailable, Check(baseline, null));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.Unavailable, Check(baseline, await Recovery(scope, null)));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.ReusedObservationId, Check(current, current));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.ReusedObservationId,
+            Check(await Recovery(scope with { ObservationId = expected.RegistrationScope.ObservationId }, guids), current));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.RegistrationMismatch,
+            Check(baseline, await Recovery(scope with { ObservationId = expected.RegistrationScope.ObservationId }, guids)));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.CatalogChanged,
+            Check(baseline, await Recovery(scope, guids with { DatabaseGuid = Guid.NewGuid() })));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.RegistrationMismatch,
+            Check(baseline, await Recovery(scope with { EndpointMappingId = Guid.NewGuid() }, guids)));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.RecoveryScopeMismatch,
+            Check(await Recovery(baseline.Presence.Scope with { FencingToken = 8 }, guids), current));
+        Assert.Equal(TargetRegistrationRecoveryCheckResult.RegistrationMismatch,
+            TargetRegistrationRecoveryCheck.Compare(expected, Rac(expected with
+            { RegistrationScope = expected.RegistrationScope with { InfobaseId = Guid.NewGuid() } }), baseline, current));
+
+        TargetRegistrationRecoveryCheckResult Check(SqlDatabaseRecoveryObservation? first, SqlDatabaseRecoveryObservation? second) =>
+            TargetRegistrationRecoveryCheck.Compare(expected, rac, first, second);
+
+        static Task<SqlDatabaseRecoveryObservation> Recovery(SqlDatabaseObservationScope scope, SqlDatabaseRecoveryIdentity? identity)
+        {
+            var row = Table([scope.ExpectedDatabaseName, 12, new DateTime(2025, 1, 2), "ONLINE",
+                identity?.DatabaseGuid ?? Guid.Empty, identity?.FamilyGuid ?? Guid.Empty, identity?.RecoveryForkGuid ?? Guid.Empty]);
+            if (identity is null) row.Rows.Clear();
+            return new SqlDatabaseObserver(() => new FakeConnection(null, row), new()
+            {
+                EndpointMappingId = scope.EndpointMappingId, CanonicalSqlServerId = scope.SqlServerId,
+                ExpectedMachineName = "test-host", TimeoutSeconds = 10
+            }).ObserveRecoveryIdentityAsync(scope);
+        }
+    }
+
     private const string Secret = "private-assessment-provider-canary";
     private static DataTable Table(params object[][] rows)
     {
@@ -263,8 +307,9 @@ public sealed class TargetRegistrationAssessmentTests
     {
         private readonly DataTable identity = Table(["test-host", "MSSQLSERVER", 1]);
         private readonly DataTable presence;
-        public FakeConnection(SqlDatabaseObservedIdentity? database) => presence = database is null ? Table() :
-            Table([database.Name, database.DatabaseId, database.CreateDate, database.State]);
+        public FakeConnection(SqlDatabaseObservedIdentity? database, DataTable? recoveryRows = null) =>
+            presence = recoveryRows ?? (database is null ? Table() :
+                Table([database.Name, database.DatabaseId, database.CreateDate, database.State]));
         public Action? OnPresence { get; init; }
         public Action? OnDispose { get; init; }
         public bool Failure { get; init; }
