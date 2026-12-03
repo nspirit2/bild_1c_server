@@ -163,7 +163,20 @@ builder.Services.AddAntiforgery(options =>
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow);
 
+var resettingAdmin = args.Length > 0 && args[0] == "reset-admin-password";
+if (resettingAdmin)
+{
+    builder.Logging.ClearProviders();
+    // The reset token is generated and consumed locally; never open or write the IIS keyring.
+    builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+}
+
 var app = builder.Build();
+if (resettingAdmin)
+{
+    Environment.ExitCode = await AdminPasswordReset.RunAsync(app.Services, args.Skip(1).ToArray());
+    return;
+}
 // Resolve before accepting traffic (also when disabled), after all host configuration providers apply.
 _ = app.Services.GetRequiredService<RestoreIntentOptions>();
 _ = app.Services.GetRequiredService<TargetObservationOptions>();
