@@ -61,15 +61,16 @@ namespace BuildSystem.Infrastructure.Migrations
             migrationBuilder.CreateIndex("IX_TargetRegistrationEvidenceRecords_RacObservationId", "TargetRegistrationEvidenceRecords", "RacObservationId", unique: true);
             migrationBuilder.CreateIndex("IX_TargetRegistrationEvidenceRecords_SqlObservationId", "TargetRegistrationEvidenceRecords", "SqlObservationId", unique: true);
 
+            // CREATE TRIGGER must start its batch, including in an idempotent script.
             migrationBuilder.Sql("""
-CREATE TRIGGER [TR_TargetRegistrationEvidenceRecords_AppendOnly]
+EXEC(N'CREATE TRIGGER [TR_TargetRegistrationEvidenceRecords_AppendOnly]
 ON [TargetRegistrationEvidenceRecords]
 AFTER INSERT, UPDATE, DELETE
 AS
 BEGIN
     SET NOCOUNT ON;
     IF EXISTS (SELECT 1 FROM deleted)
-        THROW 51000, 'Target registration evidence is append-only.', 1;
+        THROW 51000, ''Target registration evidence is append-only.'', 1;
 
     -- Independent indexes reject same-role reuse. Range locks protect concurrent
     -- cross-role inserts; the join includes every row of a multi-row batch.
@@ -80,8 +81,8 @@ BEGIN
             AND (t.[RacObservationId] = i.[SqlObservationId]
                 OR t.[SqlObservationId] = i.[RacObservationId])
     )
-        THROW 51001, 'Registration evidence observation IDs cannot be reused.', 1;
-END
+        THROW 51001, ''Registration evidence observation IDs cannot be reused.'', 1;
+END');
 """);
         }
 
