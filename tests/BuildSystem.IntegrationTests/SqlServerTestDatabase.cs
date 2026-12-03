@@ -1,6 +1,8 @@
 using BuildSystem.Infrastructure;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Xunit;
 
 namespace BuildSystem.IntegrationTests;
@@ -115,6 +117,19 @@ public sealed class SqlServerTestDatabase : IAsyncDisposable
 
 public sealed class SqlServerMigrationTests
 {
+    [Fact]
+    public void Idempotent_script_wraps_registration_evidence_trigger_in_its_own_batch()
+    {
+        using var context = new BuildSystemDbContext(new DbContextOptionsBuilder<BuildSystemDbContext>()
+            .UseSqlServer("Server=unused;Database=unused;Integrated Security=true").Options);
+        var script = context.GetService<IMigrator>().GenerateScript(
+            "20261109213903_TargetCreationExecutionClaims", "20261113080500_TargetRegistrationEvidenceReceipts",
+            MigrationsSqlGenerationOptions.Idempotent);
+        const string trigger = "CREATE TRIGGER [TR_TargetRegistrationEvidenceRecords_AppendOnly]";
+        Assert.Contains("EXEC(N'" + trigger, script, StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(script, System.Text.RegularExpressions.Regex.Escape(trigger)));
+    }
+
     [SqlServerFact]
     public async Task Migrations_apply_to_new_disposable_sql_server_database()
     {
