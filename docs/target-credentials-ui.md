@@ -14,6 +14,26 @@ JS использует same-origin/no-store fetch, CSRF header на POST, clien
 
 Список задаётся в серверной конфигурации `TargetCredentials:ImportTargets`: каждый элемент содержит `Name`, `CanonicalClusterId`, `CanonicalSqlServerId`, `EndpointMappingId`. `Name` рекомендуется задавать как «назначение — кластер / SQL-сервер». Используйте только проверенные канонические идентификаторы; не подменяйте ID пары создания идентификаторами наблюдения. При пустом списке импорт через форму недоступен. Каталог — подсказка интерфейса, не список разрешений или изменение HTTP-контракта; ключи и пароли в нём не хранятся.
 
+Пример для `appsettings.Production.json` (UUID в примере условные; добавить `ImportTargets` к существующей секции, не заменяя другие настройки):
+
+```json
+{
+  "TargetCredentials": {
+    "Enabled": true,
+    "ImportTargets": [
+      {
+        "Name": "Тестовая 1С — SK-CICD-1C-01 / MSSQLSERVER",
+        "CanonicalClusterId": "11111111-1111-1111-1111-111111111111",
+        "CanonicalSqlServerId": "22222222-2222-2222-2222-222222222222",
+        "EndpointMappingId": "33333333-3333-3333-3333-333333333333"
+      }
+    ]
+  }
+}
+```
+
+Старые операционные скрипты, ожидающие заранее назначенный ID записи, надо сверять с номером, который покажет новая форма: ID контура постоянный, ID записи новый для каждого импорта.
+
 ## Verification
 
 HTTP authorization/security-header/embedded-resource и source-contract tests добавляются без browser automation dependency. Source inspections не доказывают фактический browser memory cleanup или real password-manager behavior. 11offlineHTTP/source-contractcasesпрошли, node--checkJSsyntaxpassed. Source review выявил nativeformGETfallback, stale selection, неполныйresponse binding и nativeerror display: исправленыдоcommit, frozenreviewбезblockers. ПолныйlocalRelease1557passed/0failed,223SQLexplicitlyskipped; integration256. CIafterpushотдельно; никакого запуска стенда.
