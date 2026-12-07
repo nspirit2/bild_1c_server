@@ -8,6 +8,12 @@ Protected embedded page `/admin/target-credentials` использует сущ�
 
 JS использует same-origin/no-store fetch, CSRF header на POST, client UTF8 byte bound 16384; server limits и validation остаются authoritative. Отображение metadata — только allowlisted binding/state/revision/timestamps через textContent, никогда raw response или innerHTML. Busy guard предотвращает параллельные действия. Нет automatic retries; при network/unknown status предлагается вручную проверить metadata по ID, а не повторять import автоматически. Generate ID использует browser crypto.randomUUID, но ID не capability и не execution grant. Revoke не отзывает уже доставленные внешние пароли.
 
+## Выбор контура при импорте
+
+Оператор выбирает понятное имя контура, не вводит GUID вручную. Браузер создаёт новый ID записи, подставляет настроенную привязку и показывает номер записи для проверки результата. При неизвестном результате повторная отправка с этой страницы блокируется до успешной проверки метаданных по этому номеру. Результат импорта отображается сразу под кнопкой.
+
+Список задаётся в серверной конфигурации `TargetCredentials:ImportTargets`: каждый элемент содержит `Name`, `CanonicalClusterId`, `CanonicalSqlServerId`, `EndpointMappingId`. `Name` рекомендуется задавать как «назначение — кластер / SQL-сервер». Используйте только проверенные канонические идентификаторы; не подменяйте ID пары создания идентификаторами наблюдения. При пустом списке импорт через форму недоступен. Каталог — подсказка интерфейса, не список разрешений или изменение HTTP-контракта; ключи и пароли в нём не хранятся.
+
 ## Verification
 
 HTTP authorization/security-header/embedded-resource и source-contract tests добавляются без browser automation dependency. Source inspections не доказывают фактический browser memory cleanup или real password-manager behavior. 11offlineHTTP/source-contractcasesпрошли, node--checkJSsyntaxpassed. Source review выявил nativeformGETfallback, stale selection, неполныйresponse binding и nativeerror display: исправленыдоcommit, frozenreviewбезblockers. ПолныйlocalRelease1557passed/0failed,223SQLexplicitlyskipped; integration256. CIafterpushотдельно; никакого запуска стенда.

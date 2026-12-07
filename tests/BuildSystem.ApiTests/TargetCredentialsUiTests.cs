@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace BuildSystem.ApiTests;
@@ -15,9 +16,19 @@ public sealed class TargetCredentialsUiTests
 
     private sealed class Factory : ApiFactory
     {
+        public bool WithCatalog { get; init; }
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder);
+            if (WithCatalog)
+                builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["TargetCredentials:ImportTargets:0:Name"] = "Test <cluster> & SQL",
+                    ["TargetCredentials:ImportTargets:0:CanonicalClusterId"] = "11111111-1111-1111-1111-111111111111",
+                    ["TargetCredentials:ImportTargets:0:CanonicalSqlServerId"] = "22222222-2222-2222-2222-222222222222",
+                    ["TargetCredentials:ImportTargets:0:EndpointMappingId"] = "33333333-3333-3333-3333-333333333333"
+                }));
             builder.ConfigureServices(services => services.AddAuthentication(options =>
             {
                 options.DefaultAuthenticateScheme = "CredentialsUiTest";
@@ -100,6 +111,25 @@ public sealed class TargetCredentialsUiTests
         Assert.DoesNotContain("<script>", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("<style>", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotMatch(@"(?i)\bon\w+\s*=", html);
+    }
+
+    [Fact]
+    public async Task ConfiguredTargetsAreRenderedByNameWithEncodedLabelsAndExactBindings()
+    {
+        using var factory = new Factory { WithCatalog = true };
+        using var client = Client(factory);
+        var html = await client.GetStringAsync(Page);
+        Assert.Contains("<select id=\"importTarget\"", html);
+        Assert.Contains("value=\"33333333-3333-3333-3333-333333333333\" data-cluster=\"11111111-1111-1111-1111-111111111111\" data-sql=\"22222222-2222-2222-2222-222222222222\">Test &lt;cluster&gt; &amp; SQL</option>", html);
+        Assert.DoesNotContain("id=\"canonicalClusterId\"", html);
+        Assert.DoesNotContain("id=\"canonicalSqlServerId\"", html);
+        Assert.DoesNotContain("id=\"endpointMappingId\"", html);
+        Assert.DoesNotContain("id=\"credentialId\"", html);
+        var script = await client.GetStringAsync(Page + "/app.js");
+        Assert.Contains("payload.credentialId = crypto.randomUUID();", script);
+        Assert.Contains("payload.canonicalClusterId = option.dataset.cluster;", script);
+        Assert.Contains("payload.canonicalSqlServerId = option.dataset.sql;", script);
+        Assert.Contains("payload.endpointMappingId = option.value;", script);
     }
 
     private static string? Attribute(string element, string name)

@@ -23,6 +23,12 @@
   ]);
   let busy = false;
   let selected = null;
+  let pendingId = null;
+  const target = byId("importTarget");
+  function updateImportControls() {
+    target.disabled = busy || target.options.length < 2 || pendingId !== null;
+    byId("importSubmit").disabled = target.disabled || !target.value;
+  }
 
   function clearSecrets() {
     for (const id of secretIds) byId(id).value = "";
@@ -30,10 +36,11 @@
   function setBusy(value) {
     busy = value;
     document.querySelectorAll("button, input").forEach(control => { control.disabled = value; });
+    updateImportControls();
     byId("revoke").disabled = value || !selected || selected.state !== 0 || selected.revision !== 1;
     document.querySelectorAll("form").forEach(form => form.setAttribute("aria-busy", String(value)));
   }
-  function message(text) { byId("status").textContent = text; }
+  function message(text, id = "status") { byId(id).textContent = text; }
   function guid(value) {
     if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(value)) {
       throw new UiError("Укажите четыре корректных ненулевых GUID; адреса и URL не принимаются.");
@@ -107,7 +114,7 @@
     let raw;
     try { raw = await checked(response, status); }
     catch (error) {
-      if (response.status === status) throw new UiError(unknown);
+      if (response.status === status || response.status >= 500) throw new UiError(unknown);
       throw error;
     }
     try {
@@ -117,11 +124,9 @@
     } catch { throw new UiError(unknown); }
   }
 
-  byId("generateId").addEventListener("click", event => {
-    event.preventDefault();
-    if (busy) return;
-    try { byId("credentialId").value = crypto.randomUUID(); }
-    catch { message("Не удалось создать ID в этом браузере."); }
+  target.addEventListener("change", () => {
+    clearSecrets();
+    updateImportControls();
   });
   byId("importForm").addEventListener("submit", async event => {
     event.preventDefault();
@@ -132,11 +137,18 @@
     let body = null;
     try {
       payload = {};
-      for (const key of bindingKeys) payload[key] = byId(key).value.trim();
+      const option = target.selectedOptions[0];
+      if (pendingId !== null) throw new UiError(unknown);
+      if (!option?.value) throw new UiError("Выберите контур из списка.");
+      payload.credentialId = crypto.randomUUID();
+      payload.canonicalClusterId = option.dataset.cluster;
+      payload.canonicalSqlServerId = option.dataset.sql;
+      payload.endpointMappingId = option.value;
       for (const key of secretIds) payload[key] = byId(key).value;
       // Clear DOM before validation, token requests, or any await/network operation.
       clearSecrets();
-      for (const key of bindingKeys) payload[key] = guid(payload[key]);
+      try { for (const key of bindingKeys) payload[key] = guid(payload[key]); }
+      catch { throw new UiError("У выбранного контура неверная настройка. Обратитесь к администратору сервера."); }
       for (const key of secretIds) {
         if (!payload[key] || payload[key].length > 4096 || /[\u0000-\u001f\u007f-\u009f]/.test(payload[key]) || !wellFormed(payload[key])) throw new UiError("Заполните четыре секретных поля (до 4096 символов, без управляющих символов).");
       }
@@ -145,10 +157,18 @@
       const expectedBinding = {};
       for (const key of bindingKeys) expectedBinding[key] = payload[key];
       payload = null;
+      pendingId = expectedBinding.credentialId;
+      byId("attemptId").hidden = false;
+      byId("attemptId").textContent = `Номер записи: ${pendingId}`;
+      byId("lookupId").value = pendingId;
       message("Импорт выполняется… Не повторяйте запрос автоматически.");
       render(await post(api, body, 201, expectedBinding, 0));
-      message("Импорт завершён. Показаны только метаданные; выполнение операций не разрешено.");
-    } catch (error) { message(error instanceof UiError ? error.message : unknown); }
+      pendingId = null;
+      message("Сохранено. Учётные данные не назначены на выполнение операций.");
+    } catch (error) {
+      if (error instanceof UiError && error.message !== unknown) pendingId = null;
+      message(error instanceof UiError ? error.message : unknown);
+    }
     finally {
       clearSecrets();
       payload = null;
@@ -177,9 +197,10 @@
       const response = await fetch(`${api}/${id}`, { ...requestOptions });
       const safe = normalizeMetadata(await checked(response, 200));
       if (safe.credentialId !== id) throw new UiError("Недопустимый формат метаданных.");
+      if (pendingId === id) pendingId = null;
       render(safe);
-      message("Метаданные загружены. 0 — сохранено, 1 — отозвано; это не разрешение на выполнение.");
-    } catch { message("Не удалось получить метаданные. Проверьте ID, права и доступность хранилища."); }
+      message("Метаданные загружены. 0 — сохранено, 1 — отозвано; это не разрешение на выполнение.", "metadataStatus");
+    } catch { message("Не удалось получить метаданные. Проверьте ID, права и доступность хранилища.", "metadataStatus"); }
     finally { setBusy(false); }
   });
   byId("revoke").addEventListener("click", async event => {

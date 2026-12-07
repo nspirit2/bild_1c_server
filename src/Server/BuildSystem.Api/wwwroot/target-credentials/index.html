@@ -12,20 +12,24 @@
   <main>
     <h1>Учётные данные целевого контура</h1>
     <p class="notice">Хранилище по умолчанию отключено. Импорт не создаёт цель, не назначает активные учётные данные и не разрешает выполнение операций. При отключённом API запросы вернут 503.</p>
-    <p>Для кластера, SQL-сервера и mapping используйте доверенные идентификаторы; для новой записи создайте новый credential ID. Поля секретов очищаются сразу после подготовки запроса; браузер и JavaScript не гарантируют стирание копий из памяти или запрет автозаполнения вопреки настройкам.</p>
+    <p>Выберите настроенный контур и введите его учётные данные. После отправки поля с логинами и паролями очищаются; результат появится сразу под кнопкой.</p>
     <section aria-labelledby="import-heading">
       <h2 id="import-heading">Импорт в хранилище</h2>
       <form id="importForm" method="post" action="/api/admin/target-credentials" autocomplete="off" novalidate>
-        <label>Идентификатор учётных данных <input id="credentialId" name="credentialId" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-        <button type="button" id="generateId">Создать новый ID</button>
-        <label>ID кластера <input id="canonicalClusterId" name="canonicalClusterId" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-        <label>ID SQL-сервера <input id="canonicalSqlServerId" name="canonicalSqlServerId" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-        <label>ID соответствия конечной точки <input id="endpointMappingId" name="endpointMappingId" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+        <label>Куда сохранить учётные данные
+          <select id="importTarget" required disabled>
+            <option value="">Выберите контур</option>
+            <!-- IMPORT_TARGETS -->
+          </select>
+        </label>
+        <p id="targetHint" hidden>Нет настроенных контуров. Администратор сервера должен добавить контур в конфигурацию BuildSystem.</p>
+        <p id="attemptId" hidden></p>
         <label>Пользователь кластера <input id="clusterUser" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
         <label>Пароль кластера <input id="clusterPassword" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
         <label>Пользователь SQL <input id="sqlUser" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
         <label>Пароль SQL <input id="sqlPassword" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
         <button type="submit" id="importSubmit" disabled>Импортировать</button>
+        <p id="status" role="status" aria-live="polite"></p>
       </form>
     </section>
     <section aria-labelledby="lookup-heading">
@@ -37,7 +41,7 @@
       <dl id="metadata" aria-live="polite"></dl>
       <button type="button" id="revoke" disabled>Отозвать выбранную запись</button>
     </section>
-    <p id="status" role="status" aria-live="polite"></p>
+    <p id="metadataStatus" role="status" aria-live="polite"></p>
   </main>
 </body>
 </html>
