@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
@@ -13,6 +14,7 @@ public sealed class TargetCreationPermitHttpClientOptions
     public required Uri BaseUri { get; init; }
     public int TimeoutSeconds { get; init; } = 30;
     public bool Enabled { get; init; }
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationPermitHttpClientOptions [NONEXECUTABLE]";
 }
 
@@ -70,6 +72,8 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
     private readonly Uri _destination;
     private readonly TimeSpan _timeout;
     private readonly bool _enabled;
+    private readonly bool _preparedSqlEnabled;
+    private static readonly JsonSerializerOptions RequestOptions = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
     private readonly Func<string> _credentialProvider;
     private int _disposed;
 
@@ -97,6 +101,7 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
             _destination = new Uri(options!.BaseUri, "/api/agents/target-creation-permit-starts");
             _timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             _enabled = options.Enabled;
+            _preparedSqlEnabled = options.PreparedSqlEnabled;
             _credentialProvider = credentialProvider!;
             _http = new HttpClient(trustedHandler!, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         }
@@ -115,11 +120,20 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
         CancellationToken cancellationToken = default) =>
         ExchangeAsync(expectedIntent, expectedBinding, true, root => ParsePrepared(root, expectedIntent, expectedBinding), cancellationToken);
 
+    public Task<TargetCreationPreparedPermitReceipt> GetPreparedSqlAsync(TargetCreationIntent intent,
+        TargetCreationPermitBinding binding, long reservedBytes, CancellationToken ct = default) =>
+        ExchangeAsync(intent, binding, true, root => ParsePrepared(root, intent, binding, reservedBytes), ct, reservedBytes);
+
+    public Task<TargetCreationPermitStartReceipt> RecordPreparedSqlStartAsync(TargetCreationIntent intent,
+        TargetCreationPermitBinding binding, long reservedBytes, CancellationToken ct = default) =>
+        ExchangeAsync(intent, binding, false, root => Parse(root, intent, binding, reservedBytes), ct, reservedBytes);
+
     private async Task<T> ExchangeAsync<T>(TargetCreationIntent expectedIntent, TargetCreationPermitBinding expectedBinding,
-        bool prepared, Func<JsonElement, T> parse, CancellationToken cancellationToken) where T : class
+        bool prepared, Func<JsonElement, T> parse, CancellationToken cancellationToken, long? preparedReservedBytes = null) where T : class
     {
         // Disabled is the first gate, even for a canceled or malformed call.
-        if (!_enabled) throw new TargetCreationPermitTransportException();
+        if (!_enabled || preparedReservedBytes is { } budget &&
+            (!_preparedSqlEnabled || budget / (1024 * 1024) is < 16 or > 2L * 1024 * 1024)) throw new TargetCreationPermitTransportException();
         T? result = null;
         byte[]? bytes = null;
         try
@@ -146,6 +160,7 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
             var destination = prepared
                 ? new Uri(_destination, "/api/agents/target-creation-permits/" + expectedBinding.PermitId.ToString("D"))
                 : _destination;
+            if (preparedReservedBytes is not null) destination = new Uri(destination.AbsoluteUri + "/prepared-sql");
             using (var message = new HttpRequestMessage(prepared ? HttpMethod.Get : HttpMethod.Post, destination))
             {
                 message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
@@ -155,8 +170,9 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
                     {
                         permitId = expectedBinding.PermitId,
                         expectedPermitRevision = 1,
-                        attemptId = expectedBinding.AttemptId
-                    }));
+                        attemptId = expectedBinding.AttemptId,
+                        preparedReservedBytes
+                    }, RequestOptions));
                     message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
                 }
                 var sending = _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
@@ -229,9 +245,9 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
         }
     }
 
-    private static TargetCreationPermitStartReceipt Parse(JsonElement root, TargetCreationIntent i, TargetCreationPermitBinding b)
+    private static TargetCreationPermitStartReceipt Parse(JsonElement root, TargetCreationIntent i, TargetCreationPermitBinding b, long? preparedReservedBytes = null)
     {
-        var p = Fields(root, ["permitId", "operationId", "attemptId", "expectedOperationRevision", "issuedAt", "startBefore", "state", "revision", "startedAt", "startExpectedRevision", "newlyRecorded", "operation", "credentialId", "endpointMappingId", "executable", "scheduledJobsMustRemainBlocked"]);
+        var p = PermitFields(root, preparedReservedBytes, ["permitId", "operationId", "attemptId", "expectedOperationRevision", "issuedAt", "startBefore", "state", "revision", "startedAt", "startExpectedRevision", "newlyRecorded", "operation", "credentialId", "endpointMappingId", "executable", "scheduledJobsMustRemainBlocked"]);
         RequireGuid(p["permitId"], b.PermitId); RequireGuid(p["operationId"], i.OperationId);
         RequireGuid(p["attemptId"], b.AttemptId); RequireGuid(p["credentialId"], b.CredentialId!.Value);
         RequireGuid(p["endpointMappingId"], b.EndpointMappingId!.Value);
@@ -254,9 +270,9 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
         return new(i, b, p["newlyRecorded"].GetBoolean(), started);
     }
 
-    private static TargetCreationPreparedPermitReceipt ParsePrepared(JsonElement root, TargetCreationIntent i, TargetCreationPermitBinding b)
+    private static TargetCreationPreparedPermitReceipt ParsePrepared(JsonElement root, TargetCreationIntent i, TargetCreationPermitBinding b, long? preparedReservedBytes = null)
     {
-        var p = Fields(root, ["permitId", "operationId", "attemptId", "expectedOperationRevision", "issuedAt", "startBefore", "state", "revision", "startedAt", "startExpectedRevision", "newlyRecorded", "operation", "credentialId", "endpointMappingId", "executable", "scheduledJobsMustRemainBlocked"]);
+        var p = PermitFields(root, preparedReservedBytes, ["permitId", "operationId", "attemptId", "expectedOperationRevision", "issuedAt", "startBefore", "state", "revision", "startedAt", "startExpectedRevision", "newlyRecorded", "operation", "credentialId", "endpointMappingId", "executable", "scheduledJobsMustRemainBlocked"]);
         RequireGuid(p["permitId"], b.PermitId); RequireGuid(p["operationId"], i.OperationId);
         RequireGuid(p["attemptId"], b.AttemptId); RequireGuid(p["credentialId"], b.CredentialId!.Value);
         RequireGuid(p["endpointMappingId"], b.EndpointMappingId!.Value);
@@ -276,6 +292,14 @@ public sealed class TargetCreationPermitHttpClient : ITargetCreationPermitStartT
             o["infobaseName"].ValueKind != JsonValueKind.String || o["infobaseName"].GetString() != i.InfobaseName ||
             o["sqlDbName"].ValueKind != JsonValueKind.String || o["sqlDbName"].GetString() != i.SqlDatabaseName) Fail();
         return new(i, b);
+    }
+
+    private static Dictionary<string, JsonElement> PermitFields(JsonElement root, long? budget, string[] names)
+    {
+        if (budget is not { } expected) return Fields(root, names);
+        var fields = Fields(root, [.. names, "preparedReservedBytes"]);
+        Number(fields["preparedReservedBytes"], expected.ToString(CultureInfo.InvariantCulture));
+        return fields;
     }
 
     private static Dictionary<string, JsonElement> Fields(JsonElement root, string[] names)

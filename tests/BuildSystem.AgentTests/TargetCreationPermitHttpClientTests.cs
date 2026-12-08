@@ -65,6 +65,31 @@ public sealed class TargetCreationPermitHttpClientTests
         target[nested ? path[10..] : path] = JsonNode.Parse(value);
         return root.ToJsonString();
     }
+    [Theory]
+    [InlineData("33554433")]
+    [InlineData("33554432")]
+    [InlineData(null)]
+    public async Task Prepared_sql_start_uses_distinct_route_and_exact_budget(string? returnedBudget)
+    {
+        var intent = Intent(); var binding = Binding(intent);
+        var response = Json(intent, binding);
+        if (returnedBudget is not null) response = Change(response, "preparedReservedBytes", returnedBudget);
+        var calls = 0;
+        using var client = new TargetCreationPermitHttpClient(new Handler(async (request, ct) =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/agents/target-creation-permit-starts/prepared-sql", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal(33554433L, body.RootElement.GetProperty("preparedReservedBytes").GetInt64());
+            return Reply(request, response);
+        }), new() { BaseUri = new Uri("https://permits.example/"), Enabled = true, PreparedSqlEnabled = true }, () => Token);
+        Task<TargetCreationPermitStartReceipt> Start() => client.RecordPreparedSqlStartAsync(intent, binding, 33554433L);
+        if (returnedBudget == "33554433") Assert.False((await Start()).Executable);
+        else await Failure(Start);
+        Assert.Equal(1, calls);
+    }
+
     private static async Task Failure(Func<Task> action)
     {
         var error = await Assert.ThrowsAsync<TargetCreationPermitTransportException>(action);
