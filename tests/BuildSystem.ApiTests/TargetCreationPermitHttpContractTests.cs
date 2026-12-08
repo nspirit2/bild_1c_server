@@ -135,8 +135,9 @@ public sealed class TargetCreationPermitHttpContractTests
     [Fact]
     public async Task Registration_requires_explicit_gate_and_browser_authorization()
     {
-        using (var f = new Factory())
+        foreach (var gate in new[] { null, "TargetCreationPermitHttp:Enabled", "TargetCreationPermit:Enabled", "TargetCreationOperation:Enabled" })
         {
+            using var f = new Factory(registrationEnabled: gate is not null, disabledGate: gate);
             using var admin = f.Client(admin: true, bearer: false); await Csrf(admin);
             using var r = await admin.PostAsync(Register, Body(RegistrationBody));
             await Error(r, HttpStatusCode.ServiceUnavailable, "TargetCreationPermitUnavailable");
