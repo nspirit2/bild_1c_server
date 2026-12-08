@@ -12,7 +12,7 @@ namespace BuildSystem.Infrastructure;
 public sealed class SqlTargetCreationExecutionClaims(BuildSystemDbContext db,
     TargetCreationExecutionClaimOptions options, TargetCreationPermitOptions permits,
     TargetCreationOperationOptions creation, TargetCredentialOptions credentialOptions)
-    : ITargetCreationExecutionClaims
+    : ITargetCreationExecutionClaims, IPreparedSqlExecutionClaims
 {
     private readonly SqlTargetCreationOperations ledger = new(db, creation);
 

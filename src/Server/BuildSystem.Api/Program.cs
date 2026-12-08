@@ -41,11 +41,13 @@ builder.Services.AddSingleton(services => new TargetCreationPermitOptions
     Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationPermit:Enabled"),
     AgentStartEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationPermit:AgentStartEnabled"),
     AgentReadEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationPermit:AgentReadEnabled"),
-    CredentialBindingEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationPermit:CredentialBindingEnabled")
+    CredentialBindingEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationPermit:CredentialBindingEnabled"),
+    PreparedSqlEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationPermit:PreparedSqlEnabled")
 });
 builder.Services.AddSingleton(services => new TargetCreationExecutionClaimOptions
 {
-    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationExecutionClaim:Enabled")
+    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationExecutionClaim:Enabled"),
+    PreparedSqlEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationExecutionClaim:PreparedSqlEnabled")
 });
 builder.Services.AddSingleton(services => new TargetRegistrationEvidenceEndpointOptions
 {
@@ -53,7 +55,8 @@ builder.Services.AddSingleton(services => new TargetRegistrationEvidenceEndpoint
 });
 builder.Services.AddSingleton(services => new TargetCreationExecutionClaimHttpOptions
 {
-    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationExecutionClaimHttp:Enabled")
+    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationExecutionClaimHttp:Enabled"),
+    PreparedSqlEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationExecutionClaimHttp:PreparedSqlEnabled")
 });
 builder.Services.AddSingleton(services => new TargetCreationPermitHttpOptions
 {

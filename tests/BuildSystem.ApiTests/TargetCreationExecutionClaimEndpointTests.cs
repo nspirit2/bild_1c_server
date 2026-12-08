@@ -25,7 +25,7 @@ public sealed class TargetCreationExecutionClaimEndpointTests
         var id = Guid.Parse(Id); var now = DateTimeOffset.UtcNow;
         return new(id, id, id, id, id, id, id, now.AddSeconds(-1), now.AddMinutes(4));
     }
-    private sealed class Port : ITargetCreationExecutionClaims
+    private sealed class Port : ITargetCreationExecutionClaims, IPreparedSqlExecutionClaims
     {
         public int Calls;
         public Exception? Failure;
@@ -37,8 +37,14 @@ public sealed class TargetCreationExecutionClaimEndpointTests
             Assert.All(new[] { permitId, attemptId, credentialId, endpointMappingId }, id => Assert.Equal(Guid.Parse(Id), id));
             return Failure is null ? Task.FromResult(Receipt) : throw Failure;
         }
+        public Task<TargetCreationExecutionClaimReceipt> ClaimPreparedSqlAsync(string token, Guid permitId, long revision,
+            Guid attemptId, Guid credentialId, Guid endpointMappingId, long reservedBytes, CancellationToken ct)
+        {
+            Assert.Equal(33554433L, reservedBytes);
+            return ClaimAsync(token, permitId, revision, attemptId, credentialId, endpointMappingId, ct);
+        }
     }
-    private sealed class Factory(string? disabled = null, bool activationFailure = false) : ApiFactory
+    private sealed class Factory(string? disabled = null, bool activationFailure = false, bool prepared = false) : ApiFactory
     {
         public readonly Port Port = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -48,11 +54,18 @@ public sealed class TargetCreationExecutionClaimEndpointTests
             {
                 var values = new Dictionary<string, string?>
                 { ["TargetCreationExecutionClaimHttp:Enabled"] = "true", ["TargetCreationExecutionClaim:Enabled"] = "true" };
+                if (prepared)
+                {
+                    values["TargetCreationExecutionClaimHttp:PreparedSqlEnabled"] = "true";
+                    values["TargetCreationExecutionClaim:PreparedSqlEnabled"] = "true";
+                }
                 if (disabled is not null) values[disabled] = "false";
                 c.AddInMemoryCollection(values);
             });
             builder.ConfigureServices(s =>
             {
+                s.RemoveAll<IPreparedSqlExecutionClaims>();
+                s.AddSingleton<IPreparedSqlExecutionClaims>(Port);
                 s.RemoveAll<ITargetCreationExecutionClaims>();
                 s.AddSingleton<ITargetCreationExecutionClaims>(_ => activationFailure ? throw new InvalidOperationException(Canary) : Port);
             });
@@ -88,6 +101,37 @@ public sealed class TargetCreationExecutionClaimEndpointTests
         using var f = new Factory(gate); using var c = f.Client(); using var r = await c.PostAsync(Route, Body());
         await Error(r, HttpStatusCode.ServiceUnavailable); Assert.Equal(0, f.Port.Calls);
     }
+    [Theory]
+    [InlineData("TargetCreationExecutionClaimHttp:PreparedSqlEnabled")]
+    [InlineData("TargetCreationExecutionClaim:PreparedSqlEnabled")]
+    public async Task Prepared_route_requires_both_opt_ins(string disabled)
+    {
+        using var f = new Factory(disabled, prepared: true); using var c = f.Client();
+        using var r = await c.PostAsync(Route + "/prepared-sql", Body());
+        await Error(r, HttpStatusCode.ServiceUnavailable);
+        Assert.Equal(0, f.Port.Calls);
+    }
+
+    [Fact]
+    public async Task Prepared_budget_is_mandatory_and_never_accepted_by_the_legacy_route()
+    {
+        using var f = new Factory(prepared: true); using var c = f.Client();
+        var prepared = Valid[..^1] + ",\"preparedReservedBytes\":33554433}";
+        using var missing = await c.PostAsync(Route + "/prepared-sql", Body());
+        await Error(missing, HttpStatusCode.BadRequest);
+        using var legacy = await c.PostAsync(Route, Body(prepared));
+        await Error(legacy, HttpStatusCode.BadRequest);
+        Assert.Equal(0, f.Port.Calls);
+        using var mismatch = await c.PostAsync(Route + "/prepared-sql", Body(prepared));
+        await Error(mismatch, HttpStatusCode.ServiceUnavailable);
+        f.Port.Receipt = Fresh() with { PreparedReservedBytes = 33554433L };
+        using var success = await c.PostAsync(Route + "/prepared-sql", Body(prepared));
+        Assert.Equal(HttpStatusCode.OK, success.StatusCode);
+        Headers(success);
+        using var json = JsonDocument.Parse(await success.Content.ReadAsByteArrayAsync());
+        Assert.Equal(33554433L, json.RootElement.GetProperty("preparedReservedBytes").GetInt64());
+    }
+
     [Fact]
     public async Task Fresh_claim_has_only_the_bounded_camelcase_grant_shape_without_csrf_or_cookie()
     {

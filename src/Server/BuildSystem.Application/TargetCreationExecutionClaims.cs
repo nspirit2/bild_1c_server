@@ -40,3 +40,10 @@ public interface ITargetCreationExecutionClaims
         long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId,
         CancellationToken ct);
 }
+/// <summary>Separate server port for bounded SQL preparation followed by RAC registration.</summary>
+public interface IPreparedSqlExecutionClaims
+{
+    Task<TargetCreationExecutionClaimReceipt> ClaimPreparedSqlAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId,
+        long reservedBytes, CancellationToken ct);
+}
