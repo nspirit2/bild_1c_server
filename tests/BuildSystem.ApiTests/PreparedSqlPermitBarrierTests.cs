@@ -8,6 +8,41 @@ namespace BuildSystem.ApiTests;
 public sealed class PreparedSqlPermitBarrierTests
 {
     [Theory]
+    [InlineData(false, true, true, 33554432L, "PreparedSqlPermitDisabled")]
+    [InlineData(true, false, true, 33554432L, "TargetCreationPermitDisabled")]
+    [InlineData(true, true, true, 33554432L, "TargetCreationPermitDisabled", false)]
+    [InlineData(true, true, true, 0L, "InvalidTargetCreationPermit")]
+    public void Prepared_start_rejects_disabled_or_invalid_requests_before_sql(
+        bool prepared, bool credentials, bool start, long budget, string code, bool enabled = true)
+    {
+        using var db = new BuildSystemDbContext(new DbContextOptionsBuilder<BuildSystemDbContext>().Options);
+        var service = new SqlTargetCreationPermits(db, new()
+        {
+            Enabled = enabled, CredentialBindingEnabled = credentials, PreparedSqlEnabled = prepared, AgentStartEnabled = start
+        }, new() { Enabled = true });
+        var error = Assert.Throws<RequestRejectedException>(() =>
+        {
+            _ = service.RecordPreparedSqlAgentStartAsync("unused", Guid.NewGuid(), 1, Guid.NewGuid(), budget, default);
+        });
+        Assert.Equal(code, error.Code);
+    }
+
+    [Fact]
+    public void Prepared_read_has_a_separate_default_off_gate()
+    {
+        using var db = new BuildSystemDbContext(new DbContextOptionsBuilder<BuildSystemDbContext>().Options);
+        var service = new SqlTargetCreationPermits(db, new()
+        {
+            Enabled = true, CredentialBindingEnabled = true, AgentReadEnabled = true
+        }, new() { Enabled = true });
+        var error = Assert.Throws<RequestRejectedException>(() =>
+        {
+            _ = service.GetPreparedSqlForAgentAsync("unused", Guid.NewGuid(), default);
+        });
+        Assert.Equal("PreparedSqlPermitDisabled", error.Code);
+    }
+
+    [Theory]
     [InlineData(false, true, true, "TargetCreationPermitDisabled")]
     [InlineData(true, false, true, "TargetCreationPermitDisabled")]
     [InlineData(true, true, false, "PreparedSqlPermitDisabled")]

@@ -32,8 +32,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         CancellationToken ct)
     {
         Enabled();
-        CredentialBindingEnabled();
-        if (!permitOptions.PreparedSqlEnabled) throw Reject(409, "PreparedSqlPermitDisabled");
+        RequirePreparedModeEnabled();
         if (credentialId == Guid.Empty || endpointMappingId == Guid.Empty)
             throw Reject(400, "InvalidTargetCreationPermit");
         return IssueCore(actor, operationId, expectedOperationRevision, permitId, attemptId, credentialId, endpointMappingId, true, ct);
@@ -120,11 +119,21 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
 
     /// <summary>Records nonexecuting start metadata for the currently authenticated, assigned agent only.</summary>
     public Task<TargetCreationPermitReceipt> RecordAgentStartAsync(string token, Guid permitId,
-        long expectedPermitRevision, Guid attemptId, CancellationToken ct)
+        long expectedPermitRevision, Guid attemptId, CancellationToken ct) =>
+        RecordAgentStartByModeAsync(token, permitId, expectedPermitRevision, attemptId, null, ct);
+
+    public Task<TargetCreationPermitReceipt> RecordPreparedSqlAgentStartAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, long reservedBytes, CancellationToken ct) =>
+        RecordAgentStartByModeAsync(token, permitId, expectedPermitRevision, attemptId, reservedBytes, ct);
+
+    private Task<TargetCreationPermitReceipt> RecordAgentStartByModeAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, long? preparedBudget, CancellationToken ct)
     {
         Enabled();
+        if (preparedBudget is not null) RequirePreparedModeEnabled();
         if (!permitOptions.AgentStartEnabled) throw Reject(409, "TargetCreationPermitDisabled");
-        if (permitId == Guid.Empty || attemptId == Guid.Empty || expectedPermitRevision <= 0)
+        if (permitId == Guid.Empty || attemptId == Guid.Empty || expectedPermitRevision <= 0 ||
+            preparedBudget is { } bytes && bytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024)
             throw Reject(400, "InvalidTargetCreationPermit");
         return Transaction(async () =>
         {
@@ -139,14 +148,23 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             var intent = await Intent(operation, ct);
             if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
             await ledger.Admission(intent, ct); // Current admission is required even for an exact replay.
+            if (preparedBudget is { } expected && await RequirePreparedBudget(intent, ct) != expected)
+                throw Reject(409, "TargetCreationPermitMismatch");
             return await RecordStartCore(new Actor(agent.Id, false), row, operation, intent,
-                expectedPermitRevision, attemptId, await Now(ct), ct);
+                expectedPermitRevision, attemptId, await Now(ct), ct, preparedBudget);
         }, ct);
     }
 
     /// <summary>Read-only delivery of bound Prepared metadata to the current assigned agent; never a grant.</summary>
-    public Task<TargetCreationPermitReceipt> GetForAgentAsync(string token, Guid permitId, CancellationToken ct)
+    public Task<TargetCreationPermitReceipt> GetForAgentAsync(string token, Guid permitId, CancellationToken ct) =>
+        GetForAgentByModeAsync(token, permitId, false, ct);
+
+    public Task<TargetCreationPermitReceipt> GetPreparedSqlForAgentAsync(string token, Guid permitId, CancellationToken ct) =>
+        GetForAgentByModeAsync(token, permitId, true, ct);
+
+    private Task<TargetCreationPermitReceipt> GetForAgentByModeAsync(string token, Guid permitId, bool preparedSql, CancellationToken ct)
     {
+        if (preparedSql) RequirePreparedModeEnabled();
         if (!permitOptions.Enabled || !creationOptions.Enabled || !permitOptions.AgentReadEnabled ||
             !permitOptions.CredentialBindingEnabled)
             throw Reject(503, "TargetCreationPermitAgentReadDisabled");
@@ -175,7 +193,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
                 operation.AttemptId is not null || operation.AttemptExpectedRevision is not null ||
                 row.ExpectedOperationRevision != 1 || now < row.IssuedAt || now >= row.StartBefore)
                 throw Reject(409, "TargetCreationPermitNotReady");
-            var receipt = Receipt(row, operation, intent, false);
+            var receipt = Receipt(row, operation, intent, false, preparedSql ? await RequirePreparedBudget(intent, ct) : null);
             await RequireCurrentCredential(credentialId, mappingId, intent, now, ct);
             return receipt;
         }, ct);
@@ -184,9 +202,9 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
     // Shared metadata transition only: callers own authentication, admission and the single transaction.
     private async Task<TargetCreationPermitReceipt> RecordStartCore(Actor actor, CreationPermitRecord row,
         CreationOperationRecord operation, RestoreIntentRecord intent, long expectedPermitRevision,
-        Guid attemptId, DateTimeOffset now, CancellationToken ct)
+        Guid attemptId, DateTimeOffset now, CancellationToken ct, long? preparedBudget = null)
     {
-        _ = Receipt(row, operation, intent, false);
+        _ = Receipt(row, operation, intent, false, preparedBudget);
         if (row.CredentialId is { } credentialId)
         {
             CredentialBindingEnabled();
@@ -197,7 +215,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         if (row.AttemptId != attemptId) throw Reject(409, "PermitConflict");
         if (now < row.IssuedAt) throw Reject(409, "InvalidServerTime");
         if (row.StartedAt is not null && row.StartExpectedRevision == expectedPermitRevision)
-            return Receipt(row, operation, intent, false); // Historical receipt, never a new authorization.
+            return Receipt(row, operation, intent, false, preparedBudget); // Historical receipt, never a new authorization.
         if (row.Revision != expectedPermitRevision) throw Reject(409, "RevisionConflict");
         if (row.State != TargetCreationPermitState.Prepared) throw Reject(409, "InvalidTransition");
         if (now >= row.StartBefore) throw Reject(409, "PermitExpired");
@@ -214,7 +232,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         row.Revision = 2;
         row.StartedAt = now;
         row.StartExpectedRevision = expectedPermitRevision;
-        var result = Receipt(row, operation, intent, true);
+        var result = Receipt(row, operation, intent, true, preparedBudget);
         await ledger.Audit(actor, "TargetCreationAttemptRecorded", operation.OperationId, ct);
         await ledger.Audit(actor, "TargetCreationPermitStartRecorded", row.PermitId, ct);
         await db.SaveChangesAsync(ct);
@@ -261,6 +279,12 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
     private void Enabled()
     {
         if (!permitOptions.Enabled || !creationOptions.Enabled) throw Reject(409, "TargetCreationPermitDisabled");
+    }
+
+    private void RequirePreparedModeEnabled()
+    {
+        CredentialBindingEnabled();
+        if (!permitOptions.PreparedSqlEnabled) throw Reject(409, "PreparedSqlPermitDisabled");
     }
 
     private void CredentialBindingEnabled()
