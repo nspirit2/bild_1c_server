@@ -27,6 +27,8 @@ internal static class TargetCreationPermitEndpoints
 
     public static void MapTargetCreationPermits(this WebApplication app)
     {
+        app.MapPost(AdminPrefix + "/register-operation", RegisterOperationAsync)
+            .RequireAuthorization(policy => policy.RequireRole("Administrator"));
         app.MapPost(AdminPrefix + "/issue", IssueAsync)
             .RequireAuthorization(policy => policy.RequireRole("Administrator"));
         app.MapGet(AdminPrefix + "/{permitId:guid}", GetAsync)
@@ -38,6 +40,30 @@ internal static class TargetCreationPermitEndpoints
         app.MapGet(AgentReadPrefix + "/{permitId:guid}", GetForAgentAsync)
             .AllowAnonymous().WithMetadata(new AgentMachineEndpoint());
     }
+
+    private static Task RegisterOperationAsync(HttpContext context) => BoundaryAsync(context, async () =>
+    {
+        RequireEnabled(context);
+        if (!context.RequestServices.GetRequiredService<IConfiguration>()
+                .GetValue<bool>("TargetCreationPermitHttp:RegistrationEnabled"))
+            throw new RequestRejectedException(503, "TargetCreationPermitUnavailable");
+        var input = await ReadAsync(context.Request, "register", context.RequestAborted);
+        var receipt = await context.RequestServices.GetRequiredService<ITargetCreationOperations>()
+            .RegisterAsync(CurrentActor(context), input.EnvironmentId, input.RestoreIntentId, context.RequestAborted);
+        if (receipt.OperationId == Guid.Empty || receipt.EnvironmentId != input.EnvironmentId ||
+            receipt.RestoreIntentId != input.RestoreIntentId || receipt.Executable || !receipt.ScheduledJobsMustRemainBlocked)
+            throw new InvalidOperationException();
+        if (receipt.State != TargetCreationOperationState.Registered || receipt.Revision != 1 ||
+            receipt.AttemptId is not null || receipt.AttemptExpectedRevision is not null || receipt.QuarantineReason is not null)
+            throw new RequestRejectedException(409, "InvalidTransition");
+        SetHeaders(context.Response);
+        context.Response.StatusCode = receipt.NewlyRecorded ? 201 : 200;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            receipt.OperationId, receipt.EnvironmentId, receipt.RestoreIntentId, receipt.Revision,
+            receipt.NewlyRecorded, receipt.Executable, receipt.ScheduledJobsMustRemainBlocked
+        }, JsonOptions, context.RequestAborted);
+    });
 
     private static Task IssueAsync(HttpContext context) => BoundaryAsync(context, async () =>
     {
@@ -275,12 +301,15 @@ internal static class TargetCreationPermitEndpoints
         if (root.ValueKind != JsonValueKind.Object) throw Invalid();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         Guid operation = default, permit = default, attempt = default, credential = default, mapping = default;
+        Guid environment = default, intent = default;
         long revision = 0;
         foreach (var property in root.EnumerateObject())
         {
             if (!seen.Add(property.Name)) throw Invalid();
             switch (property.Name)
             {
+                case "environmentId" when kind == "register": environment = ReadGuid(property.Value); break;
+                case "expectedRestoreIntentId" when kind == "register": intent = ReadGuid(property.Value); break;
                 case "operationId" when kind == "issue": operation = ReadGuid(property.Value); break;
                 case "credentialId" when kind == "issue": credential = ReadGuid(property.Value); break;
                 case "endpointMappingId" when kind == "issue": mapping = ReadGuid(property.Value); break;
@@ -294,6 +323,11 @@ internal static class TargetCreationPermitEndpoints
                     break;
                 default: throw Invalid();
             }
+        }
+        if (kind == "register")
+        {
+            if (environment == Guid.Empty || intent == Guid.Empty) throw Invalid();
+            return new(default, default, default, default, default, 0, environment, intent);
         }
         if (seen.Count != (kind == "issue" ? 4 : kind == "start" ? 3 : 1) || revision == 0) throw Invalid();
         return new(operation, permit, attempt, credential, mapping, revision);
@@ -310,7 +344,7 @@ internal static class TargetCreationPermitEndpoints
     private static RequestRejectedException Invalid() => new(400, "InvalidTargetCreationPermit");
     private static RequestRejectedException TooLarge() => new(413, "TargetCreationPermitBodyTooLarge");
     private sealed record Input(Guid OperationId, Guid PermitId, Guid AttemptId, Guid CredentialId,
-        Guid EndpointMappingId, long Revision)
+        Guid EndpointMappingId, long Revision, Guid EnvironmentId = default, Guid RestoreIntentId = default)
     {
         public override string ToString() => "TargetCreationPermitHttpInput [NONEXECUTABLE]";
     }

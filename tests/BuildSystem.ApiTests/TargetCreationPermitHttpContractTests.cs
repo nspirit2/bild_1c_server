@@ -58,21 +58,46 @@ public sealed class TargetCreationPermitHttpContractTests
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
         }
     }
-    private sealed class Factory(bool? enabled = true, bool activationFailure = false, string? disabledGate = null) : ApiFactory
+    private sealed class RegistrationPort : ITargetCreationOperations
+    {
+        public int Calls;
+        public Actor? Actor;
+        public Guid EnvironmentId, IntentId;
+        public bool WrongBinding, Started;
+        public Exception? Failure;
+        private readonly Guid operationId = Guid.NewGuid();
+        public Task<TargetCreationOperationReceipt> RegisterAsync(Actor actor, Guid environmentId, Guid expectedRestoreIntentId, CancellationToken ct)
+        {
+            Calls++; Actor = actor; EnvironmentId = environmentId; IntentId = expectedRestoreIntentId;
+            if (Failure is not null) throw Failure;
+            return Task.FromResult(new TargetCreationOperationReceipt(operationId, expectedRestoreIntentId,
+                WrongBinding ? Guid.NewGuid() : environmentId, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                Guid.NewGuid(), Guid.NewGuid(), Canary, Canary,
+                Started ? BuildSystem.Domain.TargetCreationOperationState.AttemptRecorded : BuildSystem.Domain.TargetCreationOperationState.Registered,
+                Started ? 2 : 1, Started ? Guid.NewGuid() : null, Started ? 1 : null, null, Calls == 1));
+        }
+        public Task<TargetCreationOperationReceipt> BeginAttemptAsync(Actor actor, Guid id, long revision, Guid attemptId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<TargetCreationOperationReceipt> QuarantineAsync(Actor actor, Guid id, long revision, BuildSystem.Domain.TargetCreationQuarantineReason reason, CancellationToken ct) => throw new NotSupportedException();
+    }
+    private sealed class Factory(bool? enabled = true, bool activationFailure = false, string? disabledGate = null, bool registrationEnabled = false) : ApiFactory
     {
         public readonly Port Port = new();
+        public readonly RegistrationPort Registration = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder); builder.UseEnvironment("Development");
             builder.ConfigureAppConfiguration((_, c) =>
             {
                 var values = new Dictionary<string, string?> { ["TargetCreationPermit:Enabled"] = "true", ["TargetCreationPermit:AgentStartEnabled"] = "true", ["TargetCreationPermit:CredentialBindingEnabled"] = "true", ["TargetCreationOperation:Enabled"] = "true" };
+                if (registrationEnabled) values["TargetCreationPermitHttp:RegistrationEnabled"] = "true";
                 if (enabled.HasValue) values["TargetCreationPermitHttp:Enabled"] = enabled.Value.ToString();
                 if (disabledGate is not null) values[disabledGate] = "false";
                 c.AddInMemoryCollection(values);
             });
             builder.ConfigureServices(s =>
             {
+                s.RemoveAll<ITargetCreationOperations>();
+                s.AddSingleton<ITargetCreationOperations>(Registration);
                 s.RemoveAll<ITargetCreationPermits>(); s.RemoveAll<ITargetCreationPermitAgentStarts>();
                 s.AddSingleton<ITargetCreationPermits>(_ => activationFailure ? throw new InvalidOperationException(Canary) : Port);
                 s.AddSingleton<ITargetCreationPermitAgentStarts>(_ => activationFailure ? throw new InvalidOperationException(Canary) : Port);
@@ -103,6 +128,83 @@ public sealed class TargetCreationPermitHttpContractTests
         using var j = JsonDocument.Parse(text); Assert.Equal(new[] { "code" }, j.RootElement.EnumerateObject().Select(p => p.Name));
         if (code is not null) Assert.Equal(code, j.RootElement.GetProperty("code").GetString());
     }
+    private const string Register = Admin + "/register-operation";
+    private const string Intent = "33333333-3333-3333-3333-333333333333";
+    private const string RegistrationBody = "{\"environmentId\":\"" + Id + "\",\"expectedRestoreIntentId\":\"" + Intent + "\"}";
+
+    [Fact]
+    public async Task Registration_requires_explicit_gate_and_browser_authorization()
+    {
+        using (var f = new Factory())
+        {
+            using var admin = f.Client(admin: true, bearer: false); await Csrf(admin);
+            using var r = await admin.PostAsync(Register, Body(RegistrationBody));
+            await Error(r, HttpStatusCode.ServiceUnavailable, "TargetCreationPermitUnavailable");
+            Assert.Equal(0, f.Registration.Calls);
+        }
+        using (var f = new Factory(registrationEnabled: true))
+        {
+            using var machine = f.Client();
+            using var unauthorized = await machine.PostAsync(Register, Body(RegistrationBody));
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+            using var admin = f.Client(admin: true, bearer: false);
+            using var noCsrf = await admin.PostAsync(Register, Body(RegistrationBody));
+            Assert.Equal(HttpStatusCode.BadRequest, noCsrf.StatusCode);
+            Assert.Equal(0, f.Registration.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task Registration_passes_exact_binding_and_returns_only_safe_metadata()
+    {
+        using var f = new Factory(registrationEnabled: true);
+        using var c = f.Client(admin: true, bearer: false); await Csrf(c);
+        Guid operation = default;
+        foreach (var status in new[] { HttpStatusCode.Created, HttpStatusCode.OK })
+        {
+            using var r = await c.PostAsync(Register, Body(RegistrationBody));
+            Assert.Equal(status, r.StatusCode); Headers(r);
+            var j = await r.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(7, j.EnumerateObject().Count());
+            Assert.DoesNotContain(Canary, j.GetRawText());
+            Assert.False(j.GetProperty("executable").GetBoolean());
+            Assert.True(j.GetProperty("scheduledJobsMustRemainBlocked").GetBoolean());
+            Assert.Equal(status == HttpStatusCode.Created, j.GetProperty("newlyRecorded").GetBoolean());
+            var id = j.GetProperty("operationId").GetGuid();
+            Assert.NotEqual(Guid.Empty, id);
+            if (operation != Guid.Empty) Assert.Equal(operation, id);
+            operation = id;
+        }
+        Assert.Equal(2, f.Registration.Calls);
+        Assert.True(f.Registration.Actor?.IsAdministrator == true);
+        Assert.Equal(Guid.Parse(Id), f.Registration.Actor?.UserId);
+        Assert.Equal(Guid.Parse(Id), f.Registration.EnvironmentId);
+        Assert.Equal(Guid.Parse(Intent), f.Registration.IntentId);
+    }
+
+    [Fact]
+    public async Task Registration_rejects_extra_duplicate_and_missing_fields_and_unusable_receipts()
+    {
+        using var f = new Factory(registrationEnabled: true);
+        using var c = f.Client(admin: true, bearer: false); await Csrf(c);
+        foreach (var invalid in new[] { "{}", RegistrationBody.Insert(1, "\"extra\":true,"), RegistrationBody.Insert(1, "\"environmentId\":\"" + Id + "\",") })
+        {
+            using var r = await c.PostAsync(Register, Body(invalid));
+            await Error(r, HttpStatusCode.BadRequest, "InvalidTargetCreationPermit");
+        }
+        Assert.Equal(0, f.Registration.Calls);
+        f.Registration.WrongBinding = true;
+        using (var r = await c.PostAsync(Register, Body(RegistrationBody)))
+            await Error(r, HttpStatusCode.ServiceUnavailable, "TargetCreationPermitUnavailable");
+        f.Registration.WrongBinding = false;
+        f.Registration.Started = true;
+        using (var r = await c.PostAsync(Register, Body(RegistrationBody)))
+            await Error(r, HttpStatusCode.Conflict, "InvalidTransition");
+        f.Registration.Failure = new RequestRejectedException(403, "TargetCreationForbidden");
+        using (var r = await c.PostAsync(Register, Body(RegistrationBody)))
+            await Error(r, HttpStatusCode.Forbidden, "TargetCreationForbidden");
+    }
+
     [Fact]
     public async Task Default_off_rejects_valid_machine_and_admin_without_port_calls()
     {
