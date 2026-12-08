@@ -37,6 +37,7 @@ public sealed partial class AgentJournal : IDisposable
         InitializeCleanupAuthorizations();
         InitializeTargetCreationIntents();
         InitializeTargetCreationPermitBindings();
+        InitializePreparedTargetCreationPins();
         InitializeTargetCreationAcknowledgements();
         InitializeTargetRegistrationEvidence();
         InitializeTargetRegistrationEvidenceDelivery();

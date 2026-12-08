@@ -71,7 +71,11 @@ public sealed partial class AgentJournal
     /// No local clock/deadline decision or server authorization validation occurs here. A future execution
     /// handshake must separately verify fresh authority; TryBeginTargetCreation alone does not grant it.</summary>
     public TargetCreationPermitBindingReceipt SaveTargetCreationPermitBinding(
-        TargetCreationIntent expectedIntent, TargetCreationPermitBinding binding)
+        TargetCreationIntent expectedIntent, TargetCreationPermitBinding binding) =>
+        SaveTargetCreationPermitBindingCore(expectedIntent, binding, null);
+
+    private TargetCreationPermitBindingReceipt SaveTargetCreationPermitBindingCore(
+        TargetCreationIntent expectedIntent, TargetCreationPermitBinding binding, long? preparedBytes)
     {
         ValidateTargetCreationIntent(expectedIntent);
         if (!ValidTargetCreationPermitBinding(binding) || binding.OperationId != expectedIntent.OperationId)
@@ -84,7 +88,7 @@ public sealed partial class AgentJournal
         var existing = GetTargetCreationPermitBinding(binding.OperationId);
         if (existing is not null)
         {
-            if (existing != binding) throw new InvalidOperationException("Target creation permit binding payload conflict.");
+            if (existing != binding || ReadPreparedBudget(binding.PermitId) != preparedBytes) throw new InvalidOperationException("Target creation permit binding payload conflict.");
             transaction.Commit();
             return new(existing, false);
         }
@@ -106,6 +110,8 @@ public sealed partial class AgentJournal
                 INSERT INTO target_creation_permit_credential_pins(permit,credential,endpoint_mapping)
                 VALUES($0,$1,$2)
                 """, binding.PermitId.ToString(), credentialId.ToString(), endpointMappingId.ToString());
+        if (preparedBytes is { } bytes)
+            Execute("INSERT INTO target_creation_prepared_pins(permit,reserved_bytes) VALUES($0,$1)", binding.PermitId.ToString(), bytes);
         transaction.Commit();
         return new(binding, true);
     }

@@ -97,7 +97,11 @@ public sealed partial class AgentJournal
 
     /// <summary>Durably records the one attempt before any external mutation. This local receipt is not
     /// permission to execute: fresh external authority and reconciliation are separate future requirements.</summary>
-    public TargetCreationAttemptReceipt TryBeginTargetCreation(Guid operationId, long expectedRevision, Guid attemptId)
+    public TargetCreationAttemptReceipt TryBeginTargetCreation(Guid operationId, long expectedRevision, Guid attemptId) =>
+        BeginTargetCreationCore(operationId, expectedRevision, attemptId, null, null);
+
+    private TargetCreationAttemptReceipt BeginTargetCreationCore(Guid operationId, long expectedRevision, Guid attemptId,
+        TargetCreationPermitBinding? preparedBinding, long? preparedBytes)
     {
         ValidateTargetCreationOperation(operationId);
         if (expectedRevision <= 0 || attemptId == Guid.Empty) throw new ArgumentException("Invalid target creation attempt.");
@@ -105,6 +109,9 @@ public sealed partial class AgentJournal
         var existing = GetTargetCreationIntent(operationId) ?? throw new InvalidOperationException("Unknown target creation intent.");
         // A binding is still not execution authority, but its immutable attempt must not drift.
         var binding = GetTargetCreationPermitBinding(operationId);
+        var storedBudget = binding is null ? null : ReadPreparedBudget(binding.PermitId);
+        if (storedBudget != preparedBytes || preparedBinding is not null && binding != preparedBinding)
+            throw new InvalidOperationException("Target creation mode or binding conflict.");
         if (binding is not null && binding.AttemptId != attemptId)
             throw new InvalidOperationException("Target creation attempt conflicts with permit binding.");
         if (existing.AttemptId == attemptId && existing.AttemptExpectedRevision == expectedRevision)
