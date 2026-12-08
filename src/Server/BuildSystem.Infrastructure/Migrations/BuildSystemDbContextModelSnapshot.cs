@@ -550,6 +550,9 @@ namespace BuildSystem.Infrastructure.Migrations
                     b.Property<Guid>("OperationId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<long?>("PreparedReservedBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<long>("Revision")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint");
@@ -592,6 +595,8 @@ namespace BuildSystem.Infrastructure.Migrations
                             t.HasCheckConstraint("CK_TargetCreationPermits_JobsBlocked", "[ScheduledJobsMustRemainBlocked] = 1");
 
                             t.HasCheckConstraint("CK_TargetCreationPermits_NonExecutable", "[Executable] = 0");
+
+                            t.HasCheckConstraint("CK_TargetCreationPermits_PreparedBudget", "[PreparedReservedBytes] IS NULL OR ([PreparedReservedBytes] BETWEEN 16777216 AND 2199024304127 AND [CredentialId] IS NOT NULL AND [EndpointMappingId] IS NOT NULL)");
 
                             t.HasCheckConstraint("CK_TargetCreationPermits_RevisionState", "([State] = 'Prepared' AND [Revision] = 1 AND [StartedAt] IS NULL AND [StartExpectedRevision] IS NULL) OR ([State] = 'StartRecorded' AND [Revision] = 2 AND [StartedAt] IS NOT NULL AND [StartExpectedRevision] IS NOT NULL AND [StartExpectedRevision] = 1) OR ([State] = 'Revoked' AND (([Revision] = 2 AND [StartedAt] IS NULL AND [StartExpectedRevision] IS NULL) OR ([Revision] = 3 AND [StartedAt] IS NOT NULL AND [StartExpectedRevision] IS NOT NULL AND [StartExpectedRevision] = 1)))");
 

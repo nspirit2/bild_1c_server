@@ -19,6 +19,23 @@ public sealed class SqlModelTests
         Assert.False(db.Database.HasPendingModelChanges());
     }
     [Fact]
+    public void Prepared_budget_is_nullable_and_rollback_refuses_to_discard_pins()
+    {
+        using var db = Context();
+        var migrator = db.GetService<IMigrator>();
+        const string previous = "20261123074152_PendingArchiveCancellations";
+        const string current = "20261208140000_PreparedCreationPermitBudget";
+        var up = migrator.GenerateScript(previous, current, MigrationsSqlGenerationOptions.Idempotent);
+        Assert.Contains("ADD [PreparedReservedBytes] bigint NULL", up);
+        Assert.Contains("CK_TargetCreationPermits_PreparedBudget", up);
+        var down = migrator.GenerateScript(current, previous);
+        Assert.Contains("[PreparedReservedBytes] IS NOT NULL", down);
+        Assert.Contains("THROW 51000", down);
+        Assert.True(down.IndexOf("THROW 51000", StringComparison.Ordinal) <
+            down.IndexOf("DROP COLUMN [PreparedReservedBytes]", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void MigrationGeneratesSqlWithAtomicityConstraints()
     {
         using var db = Context();

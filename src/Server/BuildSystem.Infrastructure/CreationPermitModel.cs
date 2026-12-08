@@ -13,6 +13,7 @@ public sealed class CreationPermitRecord
     /// <summary>Null together with mapping only for legacy nonexecuting metadata; immutable after insertion.</summary>
     public Guid? CredentialId { get; set; }
     public Guid? EndpointMappingId { get; set; }
+    public long? PreparedReservedBytes { get; set; }
     public long ExpectedOperationRevision { get; set; } = 1;
     public DateTimeOffset IssuedAt { get; set; }
     public DateTimeOffset StartBefore { get; set; }
@@ -40,12 +41,14 @@ public sealed partial class BuildSystemDbContext
         row.HasOne<TargetCredentialRecord>().WithMany().HasForeignKey(x => x.CredentialId).OnDelete(DeleteBehavior.Restrict);
         row.Property(x => x.CredentialId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
         row.Property(x => x.EndpointMappingId).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+        row.Property(x => x.PreparedReservedBytes).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
         row.Property(x => x.Revision).IsConcurrencyToken();
         row.Property(x => x.State).HasConversion<string>().HasMaxLength(32).IsRequired();
         row.ToTable(t =>
         {
             t.HasCheckConstraint("CK_TargetCreationPermits_Ids", "[PermitId] <> '00000000-0000-0000-0000-000000000000' AND [OperationId] <> '00000000-0000-0000-0000-000000000000' AND [AttemptId] <> '00000000-0000-0000-0000-000000000000'");
             t.HasCheckConstraint("CK_TargetCreationPermits_CredentialPins", "([CredentialId] IS NULL AND [EndpointMappingId] IS NULL) OR ([CredentialId] IS NOT NULL AND [EndpointMappingId] IS NOT NULL AND [CredentialId] <> '00000000-0000-0000-0000-000000000000' AND [EndpointMappingId] <> '00000000-0000-0000-0000-000000000000')");
+            t.HasCheckConstraint("CK_TargetCreationPermits_PreparedBudget", "[PreparedReservedBytes] IS NULL OR ([PreparedReservedBytes] BETWEEN 16777216 AND 2199024304127 AND [CredentialId] IS NOT NULL AND [EndpointMappingId] IS NOT NULL)");
             t.HasCheckConstraint("CK_TargetCreationPermits_ExpectedOperationRevision", "[ExpectedOperationRevision] = 1");
             t.HasCheckConstraint("CK_TargetCreationPermits_NonExecutable", "[Executable] = 0");
             t.HasCheckConstraint("CK_TargetCreationPermits_JobsBlocked", "[ScheduledJobsMustRemainBlocked] = 1");
@@ -74,6 +77,9 @@ public sealed partial class BuildSystemDbContext
             if (current.PermitId == Guid.Empty || current.OperationId == Guid.Empty || current.AttemptId == Guid.Empty ||
                 current.ExpectedOperationRevision != 1 || current.Executable || !current.ScheduledJobsMustRemainBlocked ||
                 !ValidCredentialPins(current.CredentialId, current.EndpointMappingId) ||
+                current.PreparedReservedBytes is { } bytes &&
+                    (bytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024 ||
+                     current.CredentialId is null || current.EndpointMappingId is null) ||
                 current.IssuedAt.Offset != TimeSpan.Zero || current.StartBefore.Offset != TimeSpan.Zero ||
                 current.IssuedAt > DateTimeOffset.MaxValue.AddMinutes(-5) || current.StartBefore != current.IssuedAt.AddMinutes(5) ||
                 current.StartedAt is { } started && (started.Offset != TimeSpan.Zero || started < current.IssuedAt || started >= current.StartBefore))

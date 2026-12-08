@@ -285,7 +285,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         RestoreIntentRecord intent, bool newlyRecorded)
     {
         var operationReceipt = SqlTargetCreationOperations.Receipt(operation, intent, false);
-        var valid = row.PermitId != Guid.Empty && row.OperationId == operation.OperationId && row.AttemptId != Guid.Empty &&
+        var valid = row.PreparedReservedBytes is null && row.PermitId != Guid.Empty && row.OperationId == operation.OperationId && row.AttemptId != Guid.Empty &&
             row.ExpectedOperationRevision == 1 && !row.Executable && row.ScheduledJobsMustRemainBlocked &&
             BuildSystemDbContext.ValidCredentialPins(row.CredentialId, row.EndpointMappingId) &&
             row.IssuedAt.Offset == TimeSpan.Zero && row.StartBefore.Offset == TimeSpan.Zero &&
