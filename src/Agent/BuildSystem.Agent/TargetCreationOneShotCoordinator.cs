@@ -170,7 +170,8 @@ public sealed class TargetCreationOneShotCoordinator
                 // Lower bound before server issuance: local elapsed time includes the entire exchange.
                 var started = _clock.GetTimestamp();
                 var grant = await _claims.ClaimAsync(intent, binding, cancellationToken).ConfigureAwait(false);
-                if (grant is null || grant.ClaimId == Guid.Empty || grant.TargetIntent != intent || grant.ScopeBinding != binding ||
+                if (grant is null || grant.PreparedReservedBytes is not null ||
+                    grant.ClaimId == Guid.Empty || grant.TargetIntent != intent || grant.ScopeBinding != binding ||
                     !grant.ServerIssued || !grant.NewlyIssued || !grant.Executable || grant.RetryAllowed ||
                     !grant.ScheduledJobsMustRemainBlocked || grant.IssuedAt < binding.IssuedAt ||
                     grant.ExpiresAt != binding.StartBefore || grant.IssuedAt >= grant.ExpiresAt)

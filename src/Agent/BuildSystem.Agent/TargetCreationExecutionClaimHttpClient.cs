@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
@@ -14,6 +15,7 @@ public sealed class TargetCreationExecutionClaimHttpClientOptions
     public required Uri BaseUri { get; init; }
     public int TimeoutSeconds { get; init; } = 30;
     public bool Enabled { get; init; }
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationExecutionClaimHttpClientOptions [REDACTED]";
 }
 
@@ -24,13 +26,14 @@ public sealed class TargetCreationExecutionClaimHttpClientOptions
 public sealed class TargetCreationExecutionClaimGrant
 {
     internal TargetCreationExecutionClaimGrant(Guid claimId, TargetCreationIntent targetIntent,
-        TargetCreationPermitBinding scopeBinding, DateTimeOffset issuedAt, DateTimeOffset expiresAt)
+        TargetCreationPermitBinding scopeBinding, DateTimeOffset issuedAt, DateTimeOffset expiresAt, long? preparedReservedBytes = null)
     {
         ClaimId = claimId;
         TargetIntent = targetIntent;
         ScopeBinding = scopeBinding;
         IssuedAt = issuedAt;
         ExpiresAt = expiresAt;
+        PreparedReservedBytes = preparedReservedBytes;
     }
 
     public Guid ClaimId { get; }
@@ -38,6 +41,7 @@ public sealed class TargetCreationExecutionClaimGrant
     public TargetCreationPermitBinding ScopeBinding { get; }
     public DateTimeOffset IssuedAt { get; }
     public DateTimeOffset ExpiresAt { get; }
+    public long? PreparedReservedBytes { get; }
     public bool ServerIssued => true;
     public bool NewlyIssued => true;
     public bool Executable => true;
@@ -88,6 +92,10 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
     private readonly Uri _destination;
     private readonly TimeSpan _timeout;
     private readonly bool _enabled;
+    private readonly bool _preparedEnabled;
+    private readonly Uri _preparedDestination;
+    private static readonly string[] PreparedResponseNames = [.. ResponseNames, "preparedReservedBytes"];
+    private static readonly JsonSerializerOptions RequestOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly Func<string> _credentialProvider;
     private int _disposed;
 
@@ -114,6 +122,8 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
                 uri.UserInfo.Length != 0 || options.TimeoutSeconds is < 1 or > 60 ||
                 trustedHandler is null || credentialProvider is null) InvalidOptions();
             _destination = new Uri(options!.BaseUri, "/api/agents/target-creation-execution-claims");
+            _preparedDestination = new Uri(options.BaseUri, "/api/agents/target-creation-execution-claims/prepared-sql");
+            _preparedEnabled = options.PreparedSqlEnabled;
             _timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             _enabled = options.Enabled;
             _credentialProvider = credentialProvider!;
@@ -126,11 +136,19 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
         }
     }
 
-    public async Task<TargetCreationExecutionClaimGrant> ClaimAsync(TargetCreationIntent expectedIntent,
-        TargetCreationPermitBinding expectedBinding, CancellationToken cancellationToken = default)
+    public Task<TargetCreationExecutionClaimGrant> ClaimAsync(TargetCreationIntent expectedIntent,
+        TargetCreationPermitBinding expectedBinding, CancellationToken cancellationToken = default) =>
+        ClaimCoreAsync(expectedIntent, expectedBinding, null, cancellationToken);
+
+    public Task<TargetCreationExecutionClaimGrant> ClaimPreparedSqlAsync(TargetCreationIntent expectedIntent,
+        TargetCreationPermitBinding expectedBinding, long reservedBytes, CancellationToken cancellationToken = default) =>
+        ClaimCoreAsync(expectedIntent, expectedBinding, reservedBytes, cancellationToken);
+
+    private async Task<TargetCreationExecutionClaimGrant> ClaimCoreAsync(TargetCreationIntent expectedIntent,
+        TargetCreationPermitBinding expectedBinding, long? preparedReservedBytes, CancellationToken cancellationToken)
     {
         // The disabled gate precedes even malformed parameters and an already-canceled token.
-        if (!_enabled) throw new TargetCreationExecutionClaimHttpException();
+        if (!_enabled || preparedReservedBytes is not null && !_preparedEnabled) throw new TargetCreationExecutionClaimHttpException();
         byte[]? bytes = null;
         try
         {
@@ -146,7 +164,8 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
             }
             Check();
             // Validate only caller-supplied shape; this does NOT read or assert the persisted journal.
-            if (expectedBinding is null) Fail();
+            if (expectedBinding is null || preparedReservedBytes is { } budget &&
+                budget / (1024 * 1024) is < 16 or > 2L * 1024 * 1024) Fail();
             _ = TargetCreationLocalPreflight.ValidateInFlight(
                 new(expectedIntent, TargetCreationState.CreationInFlight, 2, expectedBinding.AttemptId, 1, null),
                 expectedBinding);
@@ -158,7 +177,8 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
                 credential.StartsWith("Bearer", StringComparison.OrdinalIgnoreCase) ||
                 credential.Any(c => c < '!' || c > '~' || c is ',' or ';')) Fail();
             TargetCreationExecutionClaimGrant result;
-            using (var message = new HttpRequestMessage(HttpMethod.Post, _destination))
+            var destination = preparedReservedBytes is null ? _destination : _preparedDestination;
+            using (var message = new HttpRequestMessage(HttpMethod.Post, destination))
             {
                 message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
                 message.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
@@ -167,8 +187,9 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
                     expectedPermitRevision = 2,
                     attemptId = expectedBinding.AttemptId,
                     credentialId = expectedBinding.CredentialId!.Value,
-                    endpointMappingId = expectedBinding.EndpointMappingId!.Value
-                }));
+                    endpointMappingId = expectedBinding.EndpointMappingId!.Value,
+                    preparedReservedBytes
+                }, RequestOptions));
                 message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
                 var sending = _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
                 HttpResponseMessage response;
@@ -183,7 +204,7 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
                     Check();
                     // Never open error or redirect bodies, regardless of their status or declared length.
                     if (response.StatusCode != HttpStatusCode.OK ||
-                        response.RequestMessage?.RequestUri != _destination || response.Content is null ||
+                        response.RequestMessage?.RequestUri != destination || response.Content is null ||
                         response.Headers.CacheControl?.NoStore != true ||
                         response.Content.Headers.ContentLength is > MaximumResponseBytes ||
                         response.Content.Headers.ContentEncoding.Count != 0) Fail();
@@ -221,7 +242,7 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
                     Check();
                     _ = StrictUtf8.GetCharCount(bytes, 0, count);
                     using var document = JsonDocument.Parse(bytes.AsMemory(0, count), new JsonDocumentOptions { MaxDepth = 6 });
-                    result = Parse(document.RootElement, expectedIntent, expectedBinding);
+                    result = Parse(document.RootElement, expectedIntent, expectedBinding, preparedReservedBytes);
                     Check();
                 }
             }
@@ -242,9 +263,15 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
     }
 
     private static TargetCreationExecutionClaimGrant Parse(JsonElement root, TargetCreationIntent intent,
-        TargetCreationPermitBinding binding)
+        TargetCreationPermitBinding binding, long? preparedReservedBytes)
     {
-        var fields = Fields(root, ResponseNames);
+        var fields = Fields(root, preparedReservedBytes is null ? ResponseNames : PreparedResponseNames);
+        if (preparedReservedBytes is { } expected)
+        {
+            var bytes = fields["preparedReservedBytes"];
+            if (bytes.ValueKind != JsonValueKind.Number || !bytes.TryGetInt64(out var actual) || actual != expected ||
+                bytes.GetRawText() != expected.ToString(CultureInfo.InvariantCulture)) Fail();
+        }
         var claim = ReadGuid(fields["claimId"]);
         RequireGuid(fields["permitId"], binding.PermitId);
         RequireGuid(fields["operationId"], intent.OperationId);
@@ -260,7 +287,7 @@ public sealed class TargetCreationExecutionClaimHttpClient : ITargetCreationExec
             fields["executable"].ValueKind != JsonValueKind.True ||
             fields["scheduledJobsMustRemainBlocked"].ValueKind != JsonValueKind.True ||
             fields["retryAllowed"].ValueKind != JsonValueKind.False) Fail();
-        return new(claim, intent, binding, issuedAt, expiresAt);
+        return new(claim, intent, binding, issuedAt, expiresAt, preparedReservedBytes);
     }
 
     private static Dictionary<string, JsonElement> Fields(JsonElement root, string[] names)

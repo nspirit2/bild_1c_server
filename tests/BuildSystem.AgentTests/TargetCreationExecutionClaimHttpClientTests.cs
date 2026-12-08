@@ -53,6 +53,45 @@ public sealed class TargetCreationExecutionClaimHttpClientTests
     public void Options_default_off_and_thirty_seconds()
     { var o = new TargetCreationExecutionClaimHttpClientOptions { BaseUri = new Uri("https://claims.example/") }; Assert.False(o.Enabled); Assert.Equal(30, o.TimeoutSeconds); }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("33554432")]
+    [InlineData("33554433.0")]
+    [InlineData("33554433")]
+    public async Task Prepared_claim_requires_exact_budget_and_separate_route(string? responseBudget)
+    {
+        var intent = Intent(); var binding = Binding(intent); var calls = 0;
+        using var client = new TargetCreationExecutionClaimHttpClient(new Handler(async (request, ct) =>
+        {
+            calls++;
+            Assert.Equal("/api/agents/target-creation-execution-claims/prepared-sql", request.RequestUri!.AbsolutePath);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal(33554433L, json.RootElement.GetProperty("preparedReservedBytes").GetInt64());
+            var response = Json(intent, binding);
+            return Reply(request, responseBudget is null ? response : Change(response, "preparedReservedBytes", responseBudget));
+        }), new() { BaseUri = new Uri("https://claims.example/"), Enabled = true, PreparedSqlEnabled = true }, () => "token");
+        if (responseBudget == "33554433")
+        {
+            var grant = await client.ClaimPreparedSqlAsync(intent, binding, 33554433L);
+            Assert.Equal(33554433L, grant.PreparedReservedBytes);
+            Assert.Equal(binding.StartBefore, grant.ExpiresAt);
+            Assert.Throws<JsonException>(() => JsonSerializer.Serialize(grant));
+        }
+        else await Failure(() => client.ClaimPreparedSqlAsync(intent, binding, 33554433L));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Prepared_claim_is_default_off_before_credential_lookup()
+    {
+        var calls = 0;
+        using var client = Client((_, _) => { calls++; throw new InvalidOperationException(); },
+            () => { calls++; return "token"; });
+        var intent = Intent();
+        await Failure(() => client.ClaimPreparedSqlAsync(intent, Binding(intent), 33554433L));
+        Assert.Equal(0, calls);
+    }
+
     [Fact]
     public async Task Historical_receipt_has_exact_pins_and_no_serialization_or_identifier_diagnostics()
     {
