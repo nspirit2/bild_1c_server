@@ -4,6 +4,7 @@ namespace BuildSystem.Application;
 public sealed class TargetCreationExecutionClaimOptions
 {
     public bool Enabled { get; init; }
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationExecutionClaimOptions [redacted]";
 }
 
@@ -16,6 +17,7 @@ public sealed record TargetCreationExecutionClaimReceipt(Guid ClaimId, Guid Perm
     Guid AttemptId, Guid AgentId, Guid CredentialId, Guid EndpointMappingId,
     DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt)
 {
+    public long? PreparedReservedBytes { get; init; }
     public bool NewlyIssued => true;
     public bool Executable => true;
     public bool ScheduledJobsMustRemainBlocked => true;

@@ -56,7 +56,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
                 await RequireCurrentCredential(credential, endpointMappingId!.Value, intent, await Now(ct), ct);
             if (operation.State == TargetCreationOperationState.ReconciliationRequired)
                 throw Reject(409, "InvalidTransition");
-            long? budget = preparedSql ? await RequirePreparedBudget(intent, ct) : null;
+            long? budget = preparedSql ? await RequirePreparedBudget(db, intent, ct) : null;
             var prior = await db.TargetCreationPermits.SingleOrDefaultAsync(x => x.OperationId == operationId, ct);
             if (prior is not null)
             {
@@ -87,7 +87,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         }, ct);
     }
 
-    private async Task<long> RequirePreparedBudget(RestoreIntentRecord intent, CancellationToken ct)
+    internal static async Task<long> RequirePreparedBudget(BuildSystemDbContext db, RestoreIntentRecord intent, CancellationToken ct)
     {
         var reservation = await db.EnvironmentReservations.AsNoTracking().Where(x =>
             x.Id == intent.ReservationId && x.PoolId == intent.PoolId &&
@@ -148,7 +148,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             var intent = await Intent(operation, ct);
             if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
             await ledger.Admission(intent, ct); // Current admission is required even for an exact replay.
-            if (preparedBudget is { } expected && await RequirePreparedBudget(intent, ct) != expected)
+            if (preparedBudget is { } expected && await RequirePreparedBudget(db, intent, ct) != expected)
                 throw Reject(409, "TargetCreationPermitMismatch");
             return await RecordStartCore(new Actor(agent.Id, false), row, operation, intent,
                 expectedPermitRevision, attemptId, await Now(ct), ct, preparedBudget);
@@ -193,7 +193,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
                 operation.AttemptId is not null || operation.AttemptExpectedRevision is not null ||
                 row.ExpectedOperationRevision != 1 || now < row.IssuedAt || now >= row.StartBefore)
                 throw Reject(409, "TargetCreationPermitNotReady");
-            var receipt = Receipt(row, operation, intent, false, preparedSql ? await RequirePreparedBudget(intent, ct) : null);
+            var receipt = Receipt(row, operation, intent, false, preparedSql ? await RequirePreparedBudget(db, intent, ct) : null);
             await RequireCurrentCredential(credentialId, mappingId, intent, now, ct);
             return receipt;
         }, ct);

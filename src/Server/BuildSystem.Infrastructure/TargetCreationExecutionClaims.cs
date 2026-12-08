@@ -16,15 +16,28 @@ public sealed class SqlTargetCreationExecutionClaims(BuildSystemDbContext db,
 {
     private readonly SqlTargetCreationOperations ledger = new(db, creation);
 
-    public async Task<TargetCreationExecutionClaimReceipt> ClaimAsync(string token, Guid permitId,
-        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId, CancellationToken ct)
+    public Task<TargetCreationExecutionClaimReceipt> ClaimAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId, CancellationToken ct) =>
+        ClaimCoreAsync(token, permitId, expectedPermitRevision, attemptId, credentialId, endpointMappingId, null, ct);
+
+    // Explicit, separately gated entry point; no legacy endpoint can request prepared mode.
+    public Task<TargetCreationExecutionClaimReceipt> ClaimPreparedSqlAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId,
+        long reservedBytes, CancellationToken ct) =>
+        ClaimCoreAsync(token, permitId, expectedPermitRevision, attemptId, credentialId, endpointMappingId, reservedBytes, ct);
+
+    private async Task<TargetCreationExecutionClaimReceipt> ClaimCoreAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId,
+        long? preparedBudget, CancellationToken ct)
     {
         // Every switch and request-shape check precedes SQL, including the independent credential store.
         if (!options.Enabled || !permits.Enabled || !permits.AgentStartEnabled ||
-            !permits.CredentialBindingEnabled || !creation.Enabled || !credentialOptions.Enabled)
+            !permits.CredentialBindingEnabled || !creation.Enabled || !credentialOptions.Enabled ||
+            (preparedBudget is not null && (!options.PreparedSqlEnabled || !permits.PreparedSqlEnabled)))
             throw Reject(409, "TargetCreationExecutionClaimDisabled");
         if (permitId == Guid.Empty || attemptId == Guid.Empty || credentialId == Guid.Empty ||
-            endpointMappingId == Guid.Empty || expectedPermitRevision != 2)
+            endpointMappingId == Guid.Empty || expectedPermitRevision != 2 ||
+            (preparedBudget is { } bytes && bytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024))
             throw Reject(400, "InvalidTargetCreationExecutionClaim");
 
         var invocations = 0;
@@ -56,7 +69,10 @@ public sealed class SqlTargetCreationExecutionClaims(BuildSystemDbContext db,
                         .SingleOrDefaultAsync(x => x.RestoreIntentId == operation.RestoreIntentId, ct) ?? throw Unavailable();
                     if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
                     await ledger.Admission(intent, ct);
-                    _ = SqlTargetCreationPermits.Receipt(permit, operation, intent, false);
+                    _ = SqlTargetCreationPermits.Receipt(permit, operation, intent, false, preparedBudget);
+                    if (preparedBudget is { } expected &&
+                        await SqlTargetCreationPermits.RequirePreparedBudget(db, intent, ct) != expected)
+                        throw Unavailable();
 
                     var now = await db.Database.SqlQuery<DateTimeOffset>(
                         $"SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00') AS [Value]").SingleAsync(ct);
@@ -97,6 +113,7 @@ public sealed class SqlTargetCreationExecutionClaims(BuildSystemDbContext db,
                         x.PermitId == permitId || x.OperationId == operation.OperationId || x.AttemptId == attemptId, ct))
                         throw Reject(409, "TargetCreationExecutionClaimAlreadyIssued");
 
+                    // The claim FK retains the immutable permit mode/budget. Both modes share the same unique slots.
                     claim = TargetCreationExecutionClaim.Issue(Guid.NewGuid(), permitId, operation.OperationId,
                         attemptId, agent.Id, credentialId, endpointMappingId, permit.IssuedAt, permit.StartBefore, now);
                     db.TargetCreationExecutionClaims.Add(claim);
@@ -106,7 +123,7 @@ public sealed class SqlTargetCreationExecutionClaims(BuildSystemDbContext db,
                 // Disposal must succeed before even constructing the fresh executable receipt.
                 return new TargetCreationExecutionClaimReceipt(claim.ClaimId, claim.PermitId, claim.OperationId,
                     claim.AttemptId, claim.AgentId, claim.CredentialId, claim.EndpointMappingId,
-                    claim.IssuedAt, claim.ExpiresAt);
+                    claim.IssuedAt, claim.ExpiresAt) { PreparedReservedBytes = preparedBudget };
             });
         }
         catch (RequestRejectedException) { throw; }

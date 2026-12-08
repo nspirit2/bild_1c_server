@@ -27,6 +27,23 @@ public sealed class PreparedSqlPermitBarrierTests
         Assert.Equal(code, error.Code);
     }
 
+    [Theory]
+    [InlineData(false, true, 33554432L, "TargetCreationExecutionClaimDisabled")]
+    [InlineData(true, false, 33554432L, "TargetCreationExecutionClaimDisabled")]
+    [InlineData(true, true, 0L, "InvalidTargetCreationExecutionClaim")]
+    public async Task Prepared_claim_checks_both_switches_and_budget_before_sql(
+        bool claimEnabled, bool permitEnabled, long budget, string code)
+    {
+        using var db = new BuildSystemDbContext(new DbContextOptionsBuilder<BuildSystemDbContext>().Options);
+        var claims = new SqlTargetCreationExecutionClaims(db,
+            new() { Enabled = true, PreparedSqlEnabled = claimEnabled },
+            new() { Enabled = true, AgentStartEnabled = true, CredentialBindingEnabled = true, PreparedSqlEnabled = permitEnabled },
+            new() { Enabled = true }, new() { Enabled = true });
+        var error = await Assert.ThrowsAsync<RequestRejectedException>(() => claims.ClaimPreparedSqlAsync(
+            "unused", Guid.NewGuid(), 2, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), budget, default));
+        Assert.Equal(code, error.Code);
+    }
+
     [Fact]
     public void Prepared_read_has_a_separate_default_off_gate()
     {
