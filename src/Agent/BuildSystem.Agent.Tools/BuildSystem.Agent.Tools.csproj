@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../BuildSystem.Agent.Execution/BuildSystem.Agent.Execution.csproj" />
+    <InternalsVisibleTo Include="BuildSystem.AgentTests" />
   </ItemGroup>
 </Project>

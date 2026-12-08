@@ -1,0 +1,38 @@
+using System.Globalization;
+
+namespace BuildSystem.Agent.Tools;
+
+/// <summary>Builds inert SQL text for the separate prepared-database path. It does not open a
+/// connection or authorize execution. A trusted caller must hold the namespace guard, verify the
+/// physical endpoint and current claim, and treat any uncertain execution as reconciliation only.</summary>
+internal static class SqlPreparedDatabaseCreationBatch
+{
+    public static string Build(SqlPreparedDatabaseCreationPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var name = plan.DatabaseName; // Only the fixed prefix and a GUID in N format.
+        // SQL Server supplies the physical directories, not the agent or the permit. Escape them
+        // as SQL string literals inside the dynamic batch; QUOTENAME would truncate at 128 chars.
+        return string.Create(CultureInfo.InvariantCulture, $"""
+            IF DB_NAME() <> N'master' OR @@TRANCOUNT <> 0 OR (@@OPTIONS & 2) <> 0
+                THROW 51000, 'Invalid prepared database context.', 1;
+            IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
+                THROW 51000, 'Prepared database target already exists.', 1;
+            DECLARE @data nvarchar(4000) = CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultDataPath')),
+                    @log nvarchar(4000) = CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultLogPath'));
+            IF NULLIF(@data, N'') IS NULL OR NULLIF(@log, N'') IS NULL
+                THROW 51000, 'Prepared database directories unavailable.', 1;
+            DECLARE @dataFile nvarchar(max) = CONVERT(nvarchar(max), @data) +
+                    CASE WHEN RIGHT(@data, 1) = N'\' THEN N'' ELSE N'\' END + N'{name}.mdf',
+                    @logFile nvarchar(max) = CONVERT(nvarchar(max), @log) +
+                    CASE WHEN RIGHT(@log, 1) = N'\' THEN N'' ELSE N'\' END + N'{name}_log.ldf';
+            DECLARE @ddl nvarchar(max) = N'CREATE DATABASE [{name}]
+                ON PRIMARY (NAME = N''{name}'', FILENAME = N''' + REPLACE(@dataFile, N'''', N'''''') +
+                N''', SIZE = {plan.InitialSizeMiB}MB, MAXSIZE = {plan.DataMaxMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
+                LOG ON (NAME = N''{name}_log'', FILENAME = N''' + REPLACE(@logFile, N'''', N'''''') +
+                N''', SIZE = {plan.InitialSizeMiB}MB, MAXSIZE = {plan.LogMaxMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
+                COLLATE Cyrillic_General_CI_AS;';
+            EXEC sys.sp_executesql @ddl;
+            """);
+    }
+}
