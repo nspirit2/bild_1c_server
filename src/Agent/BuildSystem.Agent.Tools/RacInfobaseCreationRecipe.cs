@@ -126,7 +126,22 @@ public sealed class RacInfobaseCreationRecipe
     }
 
     public RacInfobaseCreationCommandRecipe Prepare(RacInfobaseCreationScope scope,
-        RacInfobaseCreationCredentials credentials)
+        RacInfobaseCreationCredentials credentials) =>
+        Build(scope, credentials, createDatabase: true);
+
+    /// <summary>Inert registration recipe only. The caller must independently verify the live claim,
+    /// the held namespace, evidence provenance and the dedicated SQL principal. Never use as a fallback.</summary>
+    internal RacInfobaseCreationCommandRecipe PrepareRegistration(SqlPreparedDatabaseBinding binding,
+        SqlPreparedDatabaseCreationPlan plan, SqlPreparedDatabaseEvidence created, SqlPreparedDatabaseEvidence observed,
+        IReadOnlyCollection<SqlPreparedDatabaseFile> files, RacInfobaseCreationCredentials credentials)
+    {
+        if (!SqlPreparedDatabaseContinuity.Matches(binding, plan, created, observed, files))
+            throw new RacInfobaseCreationRecipeException("PreparedDatabaseEvidenceMismatch");
+        return Build(binding.Scope, credentials, createDatabase: false);
+    }
+
+    private RacInfobaseCreationCommandRecipe Build(RacInfobaseCreationScope scope,
+        RacInfobaseCreationCredentials credentials, bool createDatabase)
     {
         // Check operator gates before constructing any ProcessCommand or examining invocation data.
         if (!enabled)
@@ -148,15 +163,14 @@ public sealed class RacInfobaseCreationRecipe
             throw new RacInfobaseCreationRecipeException("InvalidRacInfobaseCreationCredentials");
 
         var name = "bs_test_" + scope.ReservationId.ToString("N");
-        // A read-only collection prevents mutation of the fixed switches after construction.
-        var arguments = Array.AsReadOnly(new[]
+        // The fixed switches are exposed read-only after construction.
+        var arguments = new List<ProcessArgument>
         {
             new ProcessArgument("infobase"),
             new ProcessArgument("create"),
             new ProcessArgument("--cluster=" + racClusterId.ToString("D")),
             new ProcessArgument("--cluster-user=" + credentials.ClusterUser, Sensitive: true),
             new ProcessArgument("--cluster-pwd=" + credentials.ClusterPassword, Sensitive: true),
-            new ProcessArgument("--create-database"),
             new ProcessArgument("--name=" + name),
             new ProcessArgument("--dbms=MSSQLServer"),
             new ProcessArgument("--db-server=" + sqlServer),
@@ -166,12 +180,13 @@ public sealed class RacInfobaseCreationRecipe
             new ProcessArgument("--locale=" + locale),
             new ProcessArgument("--scheduled-jobs-deny=on"),
             new ProcessArgument(endpoint)
-        });
+        };
+        if (createDatabase) arguments.Insert(5, new ProcessArgument("--create-database"));
         var secrets = Array.AsReadOnly(new[]
         {
             credentials.ClusterUser, credentials.ClusterPassword, credentials.SqlUser, credentials.SqlPassword
         });
-        var command = new ProcessCommand(toolId, workingDirectory, arguments, timeout, secrets);
+        var command = new ProcessCommand(toolId, workingDirectory, arguments.AsReadOnly(), timeout, secrets);
         return new RacInfobaseCreationCommandRecipe(scope, name, command);
     }
 

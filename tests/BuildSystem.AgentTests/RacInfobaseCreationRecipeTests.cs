@@ -45,6 +45,33 @@ public sealed class RacInfobaseCreationRecipeTests
     }
 
     [Fact]
+    public void Prepared_registration_removes_only_the_create_database_switch_and_requires_matching_evidence()
+    {
+        var scope = Scope();
+        var plan = SqlPreparedDatabaseCreationPlan.Create(scope.ReservationId, 16 * 1024 * 1024);
+        var binding = new SqlPreparedDatabaseBinding(scope, plan.ReservedBytes);
+        var created = new SqlPreparedDatabaseEvidence(binding, Guid.NewGuid(), Guid.NewGuid(),
+            new(plan.DatabaseName, 7, new DateTime(2026, 12, 8), "ONLINE"),
+            new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()));
+        var observed = created with { ReadId = Guid.NewGuid() };
+        SqlPreparedDatabaseFile[] files = [new(1, 0, 0, 1024, 1024, 1024, false), new(2, 1, 0, 1024, 1024, 1024, false)];
+        var options = Options();
+        var builder = new RacInfobaseCreationRecipe(options);
+        var credentials = Credentials();
+        var registration = builder.PrepareRegistration(binding, plan, created, observed, files, credentials);
+        var legacy = builder.Prepare(scope, credentials);
+        Assert.Equal(legacy.Command.Arguments.Where(a => a.Value != "--create-database"), registration.Command.Arguments);
+        Assert.Contains(registration.Command.Arguments, a => a.Value == "--scheduled-jobs-deny=on");
+        Assert.Equal(scope, registration.Scope);
+        Assert.False(registration.Executable);
+        Reject("PreparedDatabaseEvidenceMismatch", () => builder.PrepareRegistration(binding, plan, created,
+            observed with { PreparationMarker = Guid.NewGuid() }, files, credentials));
+        SetOption(options, nameof(options.ExclusiveNamespaceConfirmed), false);
+        Reject("RacInfobaseCreationExclusiveNamespaceRequired", () => new RacInfobaseCreationRecipe(options)
+            .PrepareRegistration(binding, plan, created, observed, files, credentials));
+    }
+
+    [Fact]
     public void SafetyFlagsDefaultToFalse()
     {
         var options = Options();
