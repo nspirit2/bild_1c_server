@@ -1,0 +1,92 @@
+using System.Data.Common;
+
+namespace BuildSystem.Agent.Tools;
+
+/// <summary>Physical half of the prepared attempt. Only the trusted host may construct it after
+/// verifying the claim, consuming the journal slot and acquiring the original namespace lease.
+/// Transfer exclusive ownership to the sequencing kernel; do not call or dispose concurrently.
+/// The reconcile callback must leave the journal non-retryable even after acknowledgement.</summary>
+internal sealed class PreparedDatabasePhysicalHold(
+    SqlPreparedDatabaseBinding binding,
+    SqlPreparedDatabaseCreationPlan plan,
+    SqlTargetNamespaceLease lease,
+    RacInfobaseCreationInvocation rac,
+    ProcessLaunchDeadline deadline,
+    string expectedMachine, string expectedInstance, int readTimeoutSeconds,
+    Func<CancellationToken, Task<DbConnection>> openTargetReader,
+    Func<CancellationToken, Task> demandCurrentClaim,
+    Func<CancellationToken, Task> demandPairedAbsence,
+    Func<CancellationToken, Task> demandRacAbsence,
+    Func<Task> reconcile) : IPreparedDatabaseAttemptHold
+{
+    private int dispatched;
+    private int registered;
+    private int closed;
+    public SqlPreparedDatabaseBinding Binding => binding;
+
+    public async Task DemandCurrentAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var scope = binding.Scope;
+        if (Volatile.Read(ref closed) != 0 || scope.OperationId != lease.Scope.OperationId ||
+            scope.AttemptId != lease.Scope.AttemptId || scope.ReservationId != lease.Scope.ReservationId ||
+            scope.CanonicalSqlServerId != lease.Scope.CanonicalSqlServerId)
+            throw Rejected();
+        deadline.DemandNotExpired();
+        await demandCurrentClaim(ct).ConfigureAwait(false);
+        await lease.CheckHeldAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        deadline.DemandNotExpired();
+    }
+
+    public Task DemandPairedAbsenceAsync(CancellationToken ct) => demandPairedAbsence(ct);
+    public Task DemandRacAbsenceAsync(CancellationToken ct) => demandRacAbsence(ct);
+
+    public async Task<SqlPreparedDatabaseEvidence> CreateOnceAsync(SqlPreparedDatabaseCreationPlan requested,
+        Guid marker, ProcessLaunchDeadline launchDeadline, CancellationToken ct)
+    {
+        if (!ReferenceEquals(plan, requested) || !ReferenceEquals(deadline, launchDeadline) ||
+            Interlocked.Exchange(ref dispatched, 1) != 0) throw Rejected();
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, deadline, ct).ConfigureAwait(false);
+        var result = await ObserveAsync(Guid.NewGuid(), ct).ConfigureAwait(false);
+        if (result.Evidence.PreparationMarker != marker) throw Rejected();
+        Volatile.Write(ref dispatched, 2);
+        return result.Evidence;
+    }
+
+    public async Task<(SqlPreparedDatabaseEvidence Evidence, IReadOnlyCollection<SqlPreparedDatabaseFile> Files)> ObserveAsync(
+        Guid readId, CancellationToken ct)
+    {
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        (SqlPreparedDatabaseEvidence Evidence, IReadOnlyCollection<SqlPreparedDatabaseFile> Files) result;
+        // The trusted factory independently opens the pinned catalog with TLS and no reconnect.
+        await using (var connection = await openTargetReader(ct).ConfigureAwait(false))
+            result = await SqlPreparedDatabaseReadback.ReadAsync(connection, binding, plan, readId,
+                expectedMachine, expectedInstance, readTimeoutSeconds, ct).ConfigureAwait(false);
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        return result;
+    }
+
+    public async Task<Guid> RegisterOnceAsync(RacInfobaseCreationCommandRecipe recipe,
+        ProcessLaunchDeadline launchDeadline, CancellationToken ct)
+    {
+        if (Volatile.Read(ref dispatched) != 2 || !ReferenceEquals(deadline, launchDeadline) ||
+            recipe.Scope != binding.Scope || recipe.CreatesDatabase ||
+            Interlocked.Exchange(ref registered, 1) != 0) throw Rejected();
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        var result = await rac.RegisterPreparedAsync(recipe, deadline, ct).ConfigureAwait(false);
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        return result.Kind == RacInfobaseCreationOutcomeKind.AcknowledgementObserved && result.Scope == binding.Scope &&
+            result.ReportedInfobaseId is { } id && id != Guid.Empty ? id : throw Rejected();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref closed, 1) != 0) return;
+        try { await reconcile().ConfigureAwait(false); }
+        finally { await lease.DisposeAsync().ConfigureAwait(false); }
+    }
+
+    private static InvalidOperationException Rejected() => new("PreparedDatabasePhysicalHoldUnavailable");
+}

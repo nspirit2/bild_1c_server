@@ -77,7 +77,8 @@ internal static class PreparedDatabaseAttempt
                 // No retry even if the result is uncertain or the namespace/claim was lost.
                 await DemandCurrentAsync().ConfigureAwait(false);
             }
-            return !ct.IsCancellationRequested && acknowledgement != Guid.Empty ? acknowledgement : null;
+            Check();
+            return acknowledgement != Guid.Empty ? acknowledgement : null;
         }
         catch (Exception) { return null; } // Do not leak credentials or provider diagnostics.
     }
