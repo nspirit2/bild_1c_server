@@ -18,6 +18,8 @@ internal static class SqlPreparedDatabaseCreationBatch
                 THROW 51000, 'Missing prepared database marker.', 1;
             IF DB_NAME() <> N'master' OR @@TRANCOUNT <> 0 OR (@@OPTIONS & 2) <> 0
                 THROW 51000, 'Invalid prepared database context.', 1;
+            IF @expectedSpid IS NULL OR @@SPID <> @expectedSpid
+                THROW 51000, 'Prepared database session mismatch.', 1;
             IF ISNULL(APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session'), N'NoLock') <> N'Exclusive'
                 THROW 51000, 'Prepared database namespace not held.', 1;
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
@@ -41,6 +43,8 @@ internal static class SqlPreparedDatabaseCreationBatch
                 EXEC @createResult = sys.sp_executesql @ddl;
                 IF ISNULL(@createResult, -1) <> 0
                     THROW 51000, 'Prepared database creation did not complete.', 1;
+                IF @@SPID <> @expectedSpid
+                    THROW 51000, 'Prepared database session mismatch.', 1;
                 IF ISNULL(APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session'), N'NoLock') <> N'Exclusive'
                     THROW 51000, 'Prepared database namespace not held.', 1;
                 DECLARE @markerResult int;

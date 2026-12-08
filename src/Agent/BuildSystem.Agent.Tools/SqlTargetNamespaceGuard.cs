@@ -230,6 +230,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
     private readonly SemaphoreSlim gate = new(1, 1);
     private int closed;
     private int failed;
+    private bool preparedCreationDispatched;
     public SqlTargetNamespaceScope Scope { get; }
     public bool Executable => false;
     public bool JobsBlocked => true;
@@ -291,6 +292,69 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
         catch
         {
             Interlocked.Exchange(ref failed, 1); // Never recover a failed lease, even if a later check would succeed.
+            throw SqlTargetNamespaceGuard.Unavailable();
+        }
+    }
+
+    // Host-only write primitive. The host must have durably consumed a current prepared-mode
+    // claim and verified paired absence before calling this method. No connection is exported.
+    internal async Task CreatePreparedDatabaseOnceAsync(SqlPreparedDatabaseBinding binding,
+        SqlPreparedDatabaseCreationPlan plan, Guid marker, ProcessLaunchDeadline launchDeadline, CancellationToken ct)
+    {
+        if (binding?.Scope is not { } scope || plan is null || launchDeadline is null || marker == Guid.Empty ||
+            binding.ReservedBytes != plan.ReservedBytes || plan.ReservationId != Scope.ReservationId ||
+            scope.OperationId != Scope.OperationId || scope.AttemptId != Scope.AttemptId ||
+            scope.ReservationId != Scope.ReservationId || scope.CanonicalSqlServerId != Scope.CanonicalSqlServerId)
+            throw SqlTargetNamespaceGuard.Unavailable();
+        // Scope.EndpointMappingId identifies the SQL observation mapping, not the creation pair.
+        // The host must validate both mappings as part of the current claim.
+        using var deadline = new SqlTargetNamespaceDeadline(timeoutSeconds, ct);
+        try
+        {
+            await gate.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0 || preparedCreationDispatched)
+                    throw SqlTargetNamespaceGuard.Unavailable();
+                SqlTargetNamespaceGuard.RequireMaster(connection);
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = SqlPreparedDatabaseCreationBatch.Build(plan);
+                    command.CommandType = CommandType.Text;
+                    command.CommandTimeout = deadline.CommandTimeout;
+                    AddParameter("@expectedSpid", DbType.Int32, spid);
+                    AddParameter("@preparationMarker", DbType.Guid, marker);
+                    deadline.Check();
+                    launchDeadline.DemandNotExpired();
+                    if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)
+                        throw SqlTargetNamespaceGuard.Unavailable();
+                    preparedCreationDispatched = true;
+                    await command.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
+
+                    void AddParameter(string name, DbType type, object value)
+                    {
+                        var parameter = command.CreateParameter();
+                        parameter.ParameterName = name;
+                        parameter.DbType = type;
+                        parameter.Value = value;
+                        command.Parameters.Add(parameter);
+                    }
+                }
+                deadline.Check();
+                launchDeadline.DemandNotExpired();
+                if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)
+                    throw SqlTargetNamespaceGuard.Unavailable();
+            }
+            catch
+            {
+                Interlocked.Exchange(ref failed, 1);
+                throw;
+            }
+            finally { gate.Release(); }
+        }
+        catch
+        {
+            Interlocked.Exchange(ref failed, 1);
             throw SqlTargetNamespaceGuard.Unavailable();
         }
     }

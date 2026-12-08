@@ -352,6 +352,35 @@ public sealed class SqlTargetNamespaceGuardTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Prepared_create_dispatches_once_on_original_session_even_after_ambiguous_failure(bool fail)
+    {
+        var scope = Scope();
+        var connection = Successful();
+        await using var lease = await Guard(connection).AcquireAsync(scope);
+        var plan = SqlPreparedDatabaseCreationPlan.Create(scope.ReservationId, 32L * 1024 * 1024);
+        var binding = new SqlPreparedDatabaseBinding(new(scope.OperationId, Guid.NewGuid(), scope.AttemptId,
+            scope.ReservationId, Guid.NewGuid(), Guid.NewGuid(), scope.CanonicalSqlServerId, Guid.NewGuid()), plan.ReservedBytes);
+        var marker = Guid.NewGuid();
+        var deadline = new ProcessLaunchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
+        Task Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, deadline, default);
+        await Unavailable(() => Create(binding with { Scope = binding.Scope with { AttemptId = Guid.NewGuid() } }));
+        Assert.Empty(connection.Writes);
+        connection.FailureAt = fail ? 3 : int.MinValue;
+        if (fail) await Unavailable(() => Create(binding));
+        else await Create(binding);
+        await Unavailable(() => Create(binding));
+        Assert.Equal(1, connection.OpenCount);
+        var command = Assert.Single(connection.Writes);
+        Assert.Contains("@@SPID <> @expectedSpid", command.CommandText);
+        Assert.Contains("APPLOCK_MODE", command.CommandText);
+        Assert.Collection(command.Parameters.Cast<DbParameter>(),
+            p => { Assert.Equal("@expectedSpid", p.ParameterName); Assert.Equal(DbType.Int32, p.DbType); Assert.Equal(51, p.Value); },
+            p => { Assert.Equal("@preparationMarker", p.ParameterName); Assert.Equal(DbType.Guid, p.DbType); Assert.Equal(marker, p.Value); });
+    }
+
     private sealed class FakeConnection(DataTable[] results) : DbConnection
     {
         public string DatabaseName { get; set; } = "master";
@@ -360,6 +389,7 @@ public sealed class SqlTargetNamespaceGuardTests
         public int FailureAt { get; set; } = int.MinValue;
         public int ExtraResultAt { get; set; } = -1;
         public List<FakeCommand> Commands { get; } = [];
+        public List<FakeCommand> Writes { get; } = [];
         public CancellationToken OpenToken { get; private set; }
         public bool WasDisposed { get; private set; }
         [AllowNull] public override string ConnectionString { get; set; } = "Pooling=false;ConnectRetryCount=0;Password=" + Secret;
@@ -409,7 +439,14 @@ public sealed class SqlTargetNamespaceGuardTests
         protected override DbTransaction? DbTransaction { get; set; }
         protected override DbParameterCollection DbParameterCollection => parameters;
         public override void Cancel() { }
-        public override int ExecuteNonQuery() => throw new Xunit.Sdk.XunitException("unexpected non-reader mutation");
+        public override int ExecuteNonQuery() => throw new Xunit.Sdk.XunitException("unexpected synchronous mutation");
+        public override async Task<int> ExecuteNonQueryAsync(CancellationToken token)
+        {
+            Assert.StartsWith("IF @preparationMarker IS NULL", CommandText);
+            owner.Writes.Add(this);
+            using var result = await owner.Execute(index, CommandText, token);
+            return -1;
+        }
         public override object ExecuteScalar() => throw new NotSupportedException();
         public override void Prepare() => throw new NotSupportedException();
         protected override DbParameter CreateDbParameter() => new FakeParameter();
