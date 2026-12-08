@@ -15,7 +15,7 @@ public sealed record TargetCreationPermit
     private TargetCreationPermit(Guid permitId, TargetCreationOperationPins pins, Guid attemptId,
         long expectedOperationRevision, DateTimeOffset issuedAt, DateTimeOffset startBefore,
         TargetCreationPermitState state, long revision, DateTimeOffset? startedAt,
-        long? startExpectedRevision)
+        long? startExpectedRevision, long? preparedReservedBytes)
     {
         PermitId = permitId;
         Pins = pins with { };
@@ -27,6 +27,7 @@ public sealed record TargetCreationPermit
         Revision = revision;
         StartedAt = startedAt;
         StartExpectedRevision = startExpectedRevision;
+        PreparedReservedBytes = preparedReservedBytes;
     }
 
     public Guid PermitId { get; }
@@ -39,13 +40,26 @@ public sealed record TargetCreationPermit
     public long Revision { get; }
     public DateTimeOffset? StartedAt { get; }
     public long? StartExpectedRevision { get; }
+    public long? PreparedReservedBytes { get; }
     public bool HasRecordedStart => StartedAt.HasValue;
     public bool Executable => false;
     public bool ScheduledJobsMustRemainBlocked => true;
 
     /// <summary>Prepares metadata only for a registered revision-one operation with no attempt.</summary>
     public static TargetCreationPermit Prepare(Guid permitId, TargetCreationOperation operation,
-        Guid attemptId, DateTimeOffset serverNow)
+        Guid attemptId, DateTimeOffset serverNow) => PrepareCore(permitId, operation, attemptId, serverNow, null);
+
+    public static TargetCreationPermit PrepareBoundedSql(Guid permitId, TargetCreationOperation operation,
+        Guid attemptId, DateTimeOffset serverNow, long reservedBytes)
+    {
+        const long mib = 1024 * 1024;
+        Guard.Require(reservedBytes / mib is >= 16 and <= 2L * 1024 * 1024,
+            "InvalidPreparedDatabaseBudget", "Unsupported prepared database storage budget.");
+        return PrepareCore(permitId, operation, attemptId, serverNow, reservedBytes);
+    }
+
+    private static TargetCreationPermit PrepareCore(Guid permitId, TargetCreationOperation operation,
+        Guid attemptId, DateTimeOffset serverNow, long? preparedReservedBytes)
     {
         Guard.Id(permitId);
         Guard.Require(operation is not null, "InvalidOperation", "Creation operation is required.");
@@ -58,7 +72,7 @@ public sealed record TargetCreationPermit
         Guard.Require(issuedAt <= DateTimeOffset.MaxValue.Subtract(TimeSpan.FromMinutes(5)),
             "InvalidServerTime", "Server time cannot represent the start deadline.");
         return new(permitId, operation.Pins, attemptId, operation.Revision, issuedAt,
-            issuedAt.AddMinutes(5), TargetCreationPermitState.Prepared, 1, null, null);
+            issuedAt.AddMinutes(5), TargetCreationPermitState.Prepared, 1, null, null, preparedReservedBytes);
     }
 
     /// <summary>
@@ -68,8 +82,16 @@ public sealed record TargetCreationPermit
     /// when a start was actually recorded. Server time is validated even for a replay.
     /// </summary>
     public TargetCreationPermitStartReceipt RecordStart(long expectedPermitRevision, Guid attemptId,
-        DateTimeOffset serverNow)
+        DateTimeOffset serverNow) => RecordStartCore(expectedPermitRevision, attemptId, serverNow, null);
+
+    public TargetCreationPermitStartReceipt RecordBoundedSqlStart(long expectedPermitRevision, Guid attemptId,
+        DateTimeOffset serverNow, long reservedBytes) => RecordStartCore(expectedPermitRevision, attemptId, serverNow, reservedBytes);
+
+    private TargetCreationPermitStartReceipt RecordStartCore(long expectedPermitRevision, Guid attemptId,
+        DateTimeOffset serverNow, long? preparedReservedBytes)
     {
+        Guard.Require(PreparedReservedBytes == preparedReservedBytes,
+            "TargetCreationModeMismatch", "Permit mode or storage budget does not match.");
         Guard.Require(expectedPermitRevision > 0, "InvalidRevision", "Revision must be positive.");
         Guard.Id(attemptId);
         ValidateServerTime(serverNow);
@@ -83,7 +105,7 @@ public sealed record TargetCreationPermit
         Guard.Require(serverNow < StartBefore, "PermitExpired", "Permit start deadline has passed.");
         return new(new(PermitId, Pins, AttemptId, ExpectedOperationRevision, IssuedAt, StartBefore,
             TargetCreationPermitState.StartRecorded, Revision + 1, serverNow.ToUniversalTime(),
-            expectedPermitRevision), true);
+            expectedPermitRevision, PreparedReservedBytes), true);
     }
 
     /// <summary>
@@ -98,7 +120,7 @@ public sealed record TargetCreationPermit
         Guard.Require(State is TargetCreationPermitState.Prepared or TargetCreationPermitState.StartRecorded,
             "InvalidTransition", "Permit transition is not allowed.");
         return new(PermitId, Pins, AttemptId, ExpectedOperationRevision, IssuedAt, StartBefore,
-            TargetCreationPermitState.Revoked, Revision + 1, StartedAt, StartExpectedRevision);
+            TargetCreationPermitState.Revoked, Revision + 1, StartedAt, StartExpectedRevision, PreparedReservedBytes);
     }
 
     private void ValidateServerTime(DateTimeOffset serverNow) =>

@@ -46,6 +46,36 @@ public sealed class TargetCreationPermitTests
     }
 
     [Fact]
+    public void Prepared_budget_is_exact_and_survives_start_replay_and_revocation()
+    {
+        const long budget = 32 * 1024 * 1024 + 1;
+        var attempt = Guid.NewGuid();
+        var permit = TargetCreationPermit.PrepareBoundedSql(Guid.NewGuid(), Operation(), attempt, Now, budget);
+        Error("TargetCreationModeMismatch", () => permit.RecordStart(1, attempt, Now));
+        Error("TargetCreationModeMismatch", () => permit.RecordBoundedSqlStart(1, attempt, Now, budget - 1));
+        var started = permit.RecordBoundedSqlStart(1, attempt, Now, budget);
+        Assert.True(started.NewlyRecorded);
+        Assert.Equal(budget, started.NewState.PreparedReservedBytes);
+        Assert.Equal(permit.StartBefore, started.NewState.StartBefore);
+        var revoked = started.NewState.Revoke(2, Now);
+        Assert.Equal(budget, revoked.PreparedReservedBytes);
+        Assert.False(revoked.RecordBoundedSqlStart(1, attempt, Now, budget).NewlyRecorded);
+        Error("TargetCreationModeMismatch", () => revoked.RecordStart(1, attempt, Now));
+        Blocked(revoked);
+        var legacy = Permit();
+        Assert.Null(legacy.PreparedReservedBytes);
+        Error("TargetCreationModeMismatch", () => legacy.RecordBoundedSqlStart(1, legacy.AttemptId, Now, budget));
+        Assert.True(legacy.RecordStart(1, legacy.AttemptId, Now).NewlyRecorded);
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(16L * 1024 * 1024 - 1)]
+    [InlineData(long.MaxValue)]
+    public void Unsupported_prepared_budget_is_rejected(long budget) =>
+        Error("InvalidPreparedDatabaseBudget", () => TargetCreationPermit.PrepareBoundedSql(Guid.NewGuid(), Operation(), Guid.NewGuid(), Now, budget));
+
+    [Fact]
     public void DeadlineIsExactlyFiveMinutesAndNeverAnExecutionLease()
     {
         var permit = Permit();
