@@ -12,6 +12,8 @@ public sealed class TargetCreationPermitOptions
     public bool AgentReadEnabled { get; init; }
     /// <summary>Default-off opt-in for explicit credential binding and bound start metadata; never enables execution.</summary>
     public bool CredentialBindingEnabled { get; init; }
+    /// <summary>Separate opt-in for prepared SQL metadata only; does not enable execution.</summary>
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationPermitOptions [redacted]";
 }
 
@@ -25,6 +27,7 @@ public sealed record TargetCreationPermitReceipt(Guid PermitId, Guid OperationId
     public Guid? CredentialId { get; init; }
     /// <summary>Immutable selected mapping identity, never an endpoint alias or secret.</summary>
     public Guid? EndpointMappingId { get; init; }
+    public long? PreparedReservedBytes { get; init; }
     public bool Executable => false;
     public bool ScheduledJobsMustRemainBlocked => true;
     public override string ToString() => "TargetCreationPermitReceipt [NONEXECUTABLE]";

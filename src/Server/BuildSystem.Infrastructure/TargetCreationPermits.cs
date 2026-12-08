@@ -13,7 +13,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
 
     public Task<TargetCreationPermitReceipt> IssueAsync(Actor actor, Guid operationId, long expectedOperationRevision,
         Guid permitId, Guid attemptId, CancellationToken ct)
-        => IssueCore(actor, operationId, expectedOperationRevision, permitId, attemptId, null, null, ct);
+        => IssueCore(actor, operationId, expectedOperationRevision, permitId, attemptId, null, null, false, ct);
 
     public Task<TargetCreationPermitReceipt> IssueWithCredentialAsync(Actor actor, Guid operationId,
         long expectedOperationRevision, Guid permitId, Guid attemptId, Guid credentialId, Guid endpointMappingId,
@@ -23,11 +23,24 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         CredentialBindingEnabled();
         if (credentialId == Guid.Empty || endpointMappingId == Guid.Empty)
             throw Reject(400, "InvalidTargetCreationPermit");
-        return IssueCore(actor, operationId, expectedOperationRevision, permitId, attemptId, credentialId, endpointMappingId, ct);
+        return IssueCore(actor, operationId, expectedOperationRevision, permitId, attemptId, credentialId, endpointMappingId, false, ct);
+    }
+
+    // Trusted server composition only. No HTTP route or agent claim is enabled by this entry point.
+    public Task<TargetCreationPermitReceipt> IssuePreparedSqlAsync(Actor actor, Guid operationId,
+        long expectedOperationRevision, Guid permitId, Guid attemptId, Guid credentialId, Guid endpointMappingId,
+        CancellationToken ct)
+    {
+        Enabled();
+        CredentialBindingEnabled();
+        if (!permitOptions.PreparedSqlEnabled) throw Reject(409, "PreparedSqlPermitDisabled");
+        if (credentialId == Guid.Empty || endpointMappingId == Guid.Empty)
+            throw Reject(400, "InvalidTargetCreationPermit");
+        return IssueCore(actor, operationId, expectedOperationRevision, permitId, attemptId, credentialId, endpointMappingId, true, ct);
     }
 
     private Task<TargetCreationPermitReceipt> IssueCore(Actor actor, Guid operationId, long expectedOperationRevision,
-        Guid permitId, Guid attemptId, Guid? credentialId, Guid? endpointMappingId, CancellationToken ct)
+        Guid permitId, Guid attemptId, Guid? credentialId, Guid? endpointMappingId, bool preparedSql, CancellationToken ct)
     {
         Enabled();
         if (operationId == Guid.Empty || permitId == Guid.Empty || attemptId == Guid.Empty || expectedOperationRevision <= 0 ||
@@ -44,14 +57,16 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
                 await RequireCurrentCredential(credential, endpointMappingId!.Value, intent, await Now(ct), ct);
             if (operation.State == TargetCreationOperationState.ReconciliationRequired)
                 throw Reject(409, "InvalidTransition");
+            long? budget = preparedSql ? await RequirePreparedBudget(intent, ct) : null;
             var prior = await db.TargetCreationPermits.SingleOrDefaultAsync(x => x.OperationId == operationId, ct);
             if (prior is not null)
             {
                 if (prior.OperationId != operationId || prior.PermitId != permitId || prior.AttemptId != attemptId ||
                     prior.ExpectedOperationRevision != expectedOperationRevision ||
-                    prior.CredentialId != credentialId || prior.EndpointMappingId != endpointMappingId)
+                    prior.CredentialId != credentialId || prior.EndpointMappingId != endpointMappingId ||
+                    prior.PreparedReservedBytes != budget)
                     throw Reject(409, "PermitConflict");
-                return Receipt(prior, operation, intent, false); // No deadline renewal, even after revocation/expiry.
+                return Receipt(prior, operation, intent, false, budget); // No deadline renewal, even after revocation/expiry.
             }
             if (await db.TargetCreationPermits.AnyAsync(x => x.PermitId == permitId || x.AttemptId == attemptId, ct))
                 throw Reject(409, "PermitConflict");
@@ -62,15 +77,28 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
                 throw Reject(409, "PermitConflict");
             var now = await Now(ct);
             var row = new CreationPermitRecord { PermitId = permitId, OperationId = operationId, AttemptId = attemptId,
-                CredentialId = credentialId, EndpointMappingId = endpointMappingId,
+                CredentialId = credentialId, EndpointMappingId = endpointMappingId, PreparedReservedBytes = budget,
                 ExpectedOperationRevision = expectedOperationRevision, IssuedAt = now, StartBefore = now.AddMinutes(5),
                 State = TargetCreationPermitState.Prepared, Revision = 1, Executable = false, ScheduledJobsMustRemainBlocked = true };
-            var result = Receipt(row, operation, intent, true);
+            var result = Receipt(row, operation, intent, true, budget);
             db.TargetCreationPermits.Add(row);
             await ledger.Audit(actor, "TargetCreationPermitIssued", permitId, ct);
             await db.SaveChangesAsync(ct);
             return result;
         }, ct);
+    }
+
+    private async Task<long> RequirePreparedBudget(RestoreIntentRecord intent, CancellationToken ct)
+    {
+        var reservation = await db.EnvironmentReservations.AsNoTracking().Where(x =>
+            x.Id == intent.ReservationId && x.PoolId == intent.PoolId &&
+            x.ClusterId == intent.CanonicalClusterId && x.SqlServerId == intent.CanonicalSqlServerId)
+            .Select(x => new { x.ReservedBytes, x.State, x.SqlDbName, x.InfobaseName }).SingleOrDefaultAsync(ct);
+        if (reservation is null || reservation.State != "Held" ||
+            reservation.SqlDbName != intent.SqlDbName || reservation.InfobaseName != intent.InfobaseName ||
+            reservation.ReservedBytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024)
+            throw Reject(409, "PreparedSqlReservationBudgetUnavailable");
+        return reservation.ReservedBytes;
     }
 
     public Task<TargetCreationPermitReceipt> RecordStartAsync(Actor actor, Guid permitId, long expectedPermitRevision,
@@ -203,14 +231,14 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             var row = await Permit(permitId, ct);
             var operation = await Operation(row.OperationId, ct);
             var intent = await Intent(operation, ct);
-            _ = Receipt(row, operation, intent, false); // Revocation stays possible after admission is withdrawn.
+            _ = Receipt(row, operation, intent, false, row.PreparedReservedBytes); // Revocation stays possible after admission is withdrawn.
             if (row.Revision != expectedPermitRevision) throw Reject(409, "RevisionConflict");
             if (row.State is not (TargetCreationPermitState.Prepared or TargetCreationPermitState.StartRecorded))
                 throw Reject(409, "InvalidTransition");
             if (await Now(ct) < row.IssuedAt) throw Reject(409, "InvalidServerTime");
             row.State = TargetCreationPermitState.Revoked;
             row.Revision++;
-            var result = Receipt(row, operation, intent, true);
+            var result = Receipt(row, operation, intent, true, row.PreparedReservedBytes);
             await ledger.Audit(actor, "TargetCreationPermitRevoked", permitId, ct);
             await db.SaveChangesAsync(ct);
             return result;
@@ -226,7 +254,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             await ledger.Admin(actor, ct);
             var row = await Permit(permitId, ct);
             var operation = await Operation(row.OperationId, ct);
-            return Receipt(row, operation, await Intent(operation, ct), false);
+            return Receipt(row, operation, await Intent(operation, ct), false, row.PreparedReservedBytes);
         }, ct);
     }
 
@@ -282,10 +310,10 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
         $"SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00') AS [Value]").SingleAsync(ct);
 
     internal static TargetCreationPermitReceipt Receipt(CreationPermitRecord row, CreationOperationRecord operation,
-        RestoreIntentRecord intent, bool newlyRecorded)
+        RestoreIntentRecord intent, bool newlyRecorded, long? expectedPreparedBudget = null)
     {
         var operationReceipt = SqlTargetCreationOperations.Receipt(operation, intent, false);
-        var valid = row.PreparedReservedBytes is null && row.PermitId != Guid.Empty && row.OperationId == operation.OperationId && row.AttemptId != Guid.Empty &&
+        var valid = row.PreparedReservedBytes == expectedPreparedBudget && row.PermitId != Guid.Empty && row.OperationId == operation.OperationId && row.AttemptId != Guid.Empty &&
             row.ExpectedOperationRevision == 1 && !row.Executable && row.ScheduledJobsMustRemainBlocked &&
             BuildSystemDbContext.ValidCredentialPins(row.CredentialId, row.EndpointMappingId) &&
             row.IssuedAt.Offset == TimeSpan.Zero && row.StartBefore.Offset == TimeSpan.Zero &&
@@ -301,7 +329,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             throw Reject(409, "TargetCreationPermitMismatch");
         return new(row.PermitId, row.OperationId, row.AttemptId, row.ExpectedOperationRevision, row.IssuedAt,
             row.StartBefore, row.State, row.Revision, row.StartedAt, row.StartExpectedRevision, newlyRecorded, operationReceipt)
-            { CredentialId = row.CredentialId, EndpointMappingId = row.EndpointMappingId };
+            { CredentialId = row.CredentialId, EndpointMappingId = row.EndpointMappingId, PreparedReservedBytes = row.PreparedReservedBytes };
     }
 
     private static RequestRejectedException Reject(int status, string code) => new(status, code);
