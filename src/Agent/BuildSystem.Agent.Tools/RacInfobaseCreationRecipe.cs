@@ -140,8 +140,7 @@ public sealed class RacInfobaseCreationRecipe
         return Build(binding.Scope, credentials, createDatabase: false);
     }
 
-    private RacInfobaseCreationCommandRecipe Build(RacInfobaseCreationScope scope,
-        RacInfobaseCreationCredentials credentials, bool createDatabase)
+    internal void Validate(RacInfobaseCreationScope scope, RacInfobaseCreationCredentials credentials)
     {
         // Check operator gates before constructing any ProcessCommand or examining invocation data.
         if (!enabled)
@@ -161,7 +160,12 @@ public sealed class RacInfobaseCreationRecipe
             !ValidCredential(credentials.ClusterPassword) ||
             !ValidCredential(credentials.SqlUser) || !ValidCredential(credentials.SqlPassword))
             throw new RacInfobaseCreationRecipeException("InvalidRacInfobaseCreationCredentials");
+    }
 
+    private RacInfobaseCreationCommandRecipe Build(RacInfobaseCreationScope scope,
+        RacInfobaseCreationCredentials credentials, bool createDatabase)
+    {
+        Validate(scope, credentials);
         var name = "bs_test_" + scope.ReservationId.ToString("N");
         // The fixed switches are exposed read-only after construction.
         var arguments = new List<ProcessArgument>
