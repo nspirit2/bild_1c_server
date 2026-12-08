@@ -14,8 +14,12 @@ internal static class SqlPreparedDatabaseCreationBatch
         // SQL Server supplies the physical directories, not the agent or the permit. Escape them
         // as SQL string literals inside the dynamic batch; QUOTENAME would truncate at 128 chars.
         return string.Create(CultureInfo.InvariantCulture, $"""
+            IF @preparationMarker IS NULL OR @preparationMarker = '00000000-0000-0000-0000-000000000000'
+                THROW 51000, 'Missing prepared database marker.', 1;
             IF DB_NAME() <> N'master' OR @@TRANCOUNT <> 0 OR (@@OPTIONS & 2) <> 0
                 THROW 51000, 'Invalid prepared database context.', 1;
+            IF ISNULL(APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session'), N'NoLock') <> N'Exclusive'
+                THROW 51000, 'Prepared database namespace not held.', 1;
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
                 THROW 51000, 'Prepared database target already exists.', 1;
             DECLARE @data nvarchar(4000) = CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultDataPath')),
@@ -32,7 +36,22 @@ internal static class SqlPreparedDatabaseCreationBatch
                 LOG ON (NAME = N''{name}_log'', FILENAME = N''' + REPLACE(@logFile, N'''', N'''''') +
                 N''', SIZE = {plan.InitialSizeMiB}MB, MAXSIZE = {plan.LogMaxMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
                 COLLATE Cyrillic_General_CI_AS;';
-            EXEC sys.sp_executesql @ddl;
+            BEGIN TRY
+                DECLARE @createResult int;
+                EXEC @createResult = sys.sp_executesql @ddl;
+                IF ISNULL(@createResult, -1) <> 0
+                    THROW 51000, 'Prepared database creation did not complete.', 1;
+                IF ISNULL(APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session'), N'NoLock') <> N'Exclusive'
+                    THROW 51000, 'Prepared database namespace not held.', 1;
+                DECLARE @markerResult int;
+                EXEC @markerResult = [{name}].sys.sp_addextendedproperty
+                    @name = N'{SqlPreparedDatabaseReadback.MarkerPropertyName}', @value = @preparationMarker;
+                IF ISNULL(@markerResult, -1) <> 0
+                    THROW 51000, 'Prepared database marker was not recorded.', 1;
+            END TRY
+            BEGIN CATCH
+                THROW;
+            END CATCH;
             """);
     }
 }

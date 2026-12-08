@@ -25,6 +25,36 @@ public sealed class SqlPreparedDatabaseCreationBatchTests
     }
 
     [Fact]
+    public void Marker_is_parameterized_and_only_added_after_successful_create_under_same_lock()
+    {
+        var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
+        var sql = SqlPreparedDatabaseCreationBatch.Build(plan);
+        var expectedOrder = new[]
+        {
+            "IF @preparationMarker IS NULL",
+            $"APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{plan.DatabaseName}',N'Session')",
+            "IF EXISTS (SELECT 1 FROM sys.databases",
+            "BEGIN TRY",
+            "EXEC @createResult = sys.sp_executesql @ddl;",
+            "IF ISNULL(@createResult, -1) <> 0",
+            $"APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{plan.DatabaseName}',N'Session')",
+            $"EXEC @markerResult = [{plan.DatabaseName}].sys.sp_addextendedproperty",
+            $"@name = N'{SqlPreparedDatabaseReadback.MarkerPropertyName}', @value = @preparationMarker;",
+            "IF ISNULL(@markerResult, -1) <> 0",
+            "BEGIN CATCH\n    THROW;"
+        };
+        var offset = 0;
+        foreach (var token in expectedOrder)
+        {
+            var index = sql.IndexOf(token, offset, StringComparison.Ordinal);
+            Assert.True(index >= offset, $"Missing or out-of-order fragment: {token}");
+            offset = index + token.Length;
+        }
+        Assert.DoesNotContain("sp_updateextendedproperty", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sp_dropextendedproperty", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Batch_does_not_depend_on_the_current_culture()
     {
         var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
