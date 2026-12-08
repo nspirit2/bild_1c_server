@@ -31,6 +31,12 @@ internal static class TargetCreationPermitEndpoints
             .RequireAuthorization(policy => policy.RequireRole("Administrator"));
         app.MapPost(AdminPrefix + "/issue", IssueAsync)
             .RequireAuthorization(policy => policy.RequireRole("Administrator"));
+        app.MapPost(AdminPrefix + "/issue/prepared-sql", (HttpContext context) => IssueByModeAsync(context, true))
+            .RequireAuthorization(policy => policy.RequireRole("Administrator"));
+        app.MapPost(AgentPrefix + "/prepared-sql", (HttpContext context) => StartByModeAsync(context, true))
+            .AllowAnonymous().WithMetadata(new AgentMachineEndpoint());
+        app.MapGet(AgentReadPrefix + "/{permitId:guid}/prepared-sql", (HttpContext context) => GetForAgentByModeAsync(context, true))
+            .AllowAnonymous().WithMetadata(new AgentMachineEndpoint());
         app.MapGet(AdminPrefix + "/{permitId:guid}", GetAsync)
             .RequireAuthorization(policy => policy.RequireRole("Administrator"));
         app.MapPost(AdminPrefix + "/{permitId:guid}/revoke", RevokeAsync)
@@ -65,18 +71,25 @@ internal static class TargetCreationPermitEndpoints
         }, JsonOptions, context.RequestAborted);
     });
 
-    private static Task IssueAsync(HttpContext context) => BoundaryAsync(context, async () =>
+    private static Task IssueAsync(HttpContext context) => IssueByModeAsync(context, false);
+
+    private static Task IssueByModeAsync(HttpContext context, bool prepared) => BoundaryAsync(context, async () =>
     {
-        RequireEnabled(context, binding: true);
+        RequireEnabled(context, binding: true, prepared: prepared);
         var input = await ReadAsync(context.Request, "issue", context.RequestAborted);
         // Trusted callers generate these identities. A new HTTP POST is NOT an exact replay;
         // an uncertain acknowledgement must not trigger automatic retry or adopt an existing permit.
         var permitId = Guid.NewGuid();
         var attemptId = Guid.NewGuid();
-        var receipt = await context.RequestServices.GetRequiredService<ITargetCreationPermits>()
+        var receipt = prepared
+            ? await context.RequestServices.GetRequiredService<SqlTargetCreationPermits>()
+                .IssuePreparedSqlAsync(CurrentActor(context), input.OperationId, input.Revision,
+                    permitId, attemptId, input.CredentialId, input.EndpointMappingId, context.RequestAborted)
+            : await context.RequestServices.GetRequiredService<ITargetCreationPermits>()
             .IssueWithCredentialAsync(CurrentActor(context), input.OperationId, input.Revision,
                 permitId, attemptId, input.CredentialId, input.EndpointMappingId, context.RequestAborted);
         ValidateReceipt(receipt, permitId);
+        DemandMode(receipt, prepared);
         if (receipt.OperationId != input.OperationId || receipt.AttemptId != attemptId ||
             receipt.ExpectedOperationRevision != input.Revision || receipt.CredentialId != input.CredentialId ||
             receipt.EndpointMappingId != input.EndpointMappingId || !receipt.NewlyRecorded ||
@@ -109,33 +122,47 @@ internal static class TargetCreationPermitEndpoints
         await WriteReceiptAsync(context, receipt, 200);
     });
 
-    private static Task StartAsync(HttpContext context) => BoundaryAsync(context, async () =>
+    private static Task StartAsync(HttpContext context) => StartByModeAsync(context, false);
+
+    private static Task StartByModeAsync(HttpContext context, bool prepared) => BoundaryAsync(context, async () =>
     {
         if (context.Request.Headers.Origin.Count != 0)
             throw new RequestRejectedException(403, "TargetCreationPermitForbidden");
-        RequireEnabled(context, binding: true, agentStart: true);
+        RequireEnabled(context, binding: true, agentStart: true, prepared: prepared);
         var token = ReadBearer(context);
-        var input = await ReadAsync(context.Request, "start", context.RequestAborted);
-        var receipt = await context.RequestServices.GetRequiredService<ITargetCreationPermitAgentStarts>()
+        var input = await ReadAsync(context.Request, prepared ? "prepared-start" : "start", context.RequestAborted);
+        var receipt = prepared
+            ? await context.RequestServices.GetRequiredService<SqlTargetCreationPermits>()
+                .RecordPreparedSqlAgentStartAsync(token, input.PermitId, input.Revision, input.AttemptId,
+                    input.PreparedReservedBytes, context.RequestAborted)
+            : await context.RequestServices.GetRequiredService<ITargetCreationPermitAgentStarts>()
             .RecordAgentStartAsync(token, input.PermitId, input.Revision, input.AttemptId, context.RequestAborted);
         ValidateReceipt(receipt, input.PermitId);
+        DemandMode(receipt, prepared);
+        if (prepared && receipt.PreparedReservedBytes != input.PreparedReservedBytes) throw new InvalidOperationException();
         if (receipt.AttemptId != input.AttemptId || receipt.StartExpectedRevision != input.Revision ||
             receipt.StartedAt is null) throw new InvalidOperationException();
         await WriteReceiptAsync(context, receipt, 200);
     });
 
-    private static Task GetForAgentAsync(HttpContext context) => BoundaryAsync(context, async () =>
+    private static Task GetForAgentAsync(HttpContext context) => GetForAgentByModeAsync(context, false);
+
+    private static Task GetForAgentByModeAsync(HttpContext context, bool prepared) => BoundaryAsync(context, async () =>
     {
         if (context.Request.Headers.Origin.Count != 0)
             throw new RequestRejectedException(403, "TargetCreationPermitForbidden");
-        RequireEnabled(context, binding: true, agentRead: true);
+        RequireEnabled(context, binding: true, agentRead: true, prepared: prepared);
         var token = ReadBearer(context);
         if (context.Request.QueryString.HasValue || context.Request.ContentLength > 0 ||
             context.Request.Headers.ContainsKey("Transfer-Encoding")) throw Invalid();
         var permitId = RoutePermitId(context);
-        var receipt = await context.RequestServices.GetRequiredService<ITargetCreationPermitAgentReads>()
+        var receipt = prepared
+            ? await context.RequestServices.GetRequiredService<SqlTargetCreationPermits>()
+                .GetPreparedSqlForAgentAsync(token, permitId, context.RequestAborted)
+            : await context.RequestServices.GetRequiredService<ITargetCreationPermitAgentReads>()
             .GetForAgentAsync(token, permitId, context.RequestAborted);
         ValidateReceipt(receipt, permitId);
+        DemandMode(receipt, prepared);
         var operation = receipt.Operation;
         if (receipt.State != TargetCreationPermitState.Prepared || receipt.Revision != 1 || receipt.NewlyRecorded ||
             receipt.StartedAt is not null || receipt.StartExpectedRevision is not null ||
@@ -160,7 +187,7 @@ internal static class TargetCreationPermitEndpoints
     }
 
     private static void RequireEnabled(HttpContext context, bool binding = false, bool agentStart = false,
-        bool agentRead = false)
+        bool agentRead = false, bool prepared = false)
     {
         if (!context.Request.IsHttps) throw new RequestRejectedException(400, "TargetCreationPermitHttpsRequired");
         var services = context.RequestServices;
@@ -168,7 +195,9 @@ internal static class TargetCreationPermitEndpoints
         if (!services.GetRequiredService<TargetCreationPermitHttpOptions>().Enabled || !options.Enabled ||
             !services.GetRequiredService<TargetCreationOperationOptions>().Enabled ||
             binding && !options.CredentialBindingEnabled || agentStart && !options.AgentStartEnabled ||
-            agentRead && !options.AgentReadEnabled)
+            agentRead && !options.AgentReadEnabled ||
+            prepared && (!options.PreparedSqlEnabled || !services.GetRequiredService<IConfiguration>()
+                .GetValue<bool>("TargetCreationPermitHttp:PreparedSqlEnabled")))
             throw new RequestRejectedException(503, "TargetCreationPermitUnavailable");
     }
 
@@ -262,6 +291,13 @@ internal static class TargetCreationPermitEndpoints
             throw new InvalidOperationException();
     }
 
+    private static void DemandMode(TargetCreationPermitReceipt receipt, bool prepared)
+    {
+        if (prepared ? receipt.PreparedReservedBytes is not { } bytes ||
+            bytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024 : receipt.PreparedReservedBytes is not null)
+            throw new InvalidOperationException();
+    }
+
     private static Guid RoutePermitId(HttpContext context) => ReadGuidText(context.Request.RouteValues["permitId"]?.ToString());
 
     private static async Task<Input> ReadAsync(HttpRequest request, string kind, CancellationToken ct)
@@ -302,7 +338,7 @@ internal static class TargetCreationPermitEndpoints
         var seen = new HashSet<string>(StringComparer.Ordinal);
         Guid operation = default, permit = default, attempt = default, credential = default, mapping = default;
         Guid environment = default, intent = default;
-        long revision = 0;
+        long revision = 0, budget = 0;
         foreach (var property in root.EnumerateObject())
         {
             if (!seen.Add(property.Name)) throw Invalid();
@@ -313,13 +349,18 @@ internal static class TargetCreationPermitEndpoints
                 case "operationId" when kind == "issue": operation = ReadGuid(property.Value); break;
                 case "credentialId" when kind == "issue": credential = ReadGuid(property.Value); break;
                 case "endpointMappingId" when kind == "issue": mapping = ReadGuid(property.Value); break;
-                case "permitId" when kind == "start": permit = ReadGuid(property.Value); break;
-                case "attemptId" when kind == "start": attempt = ReadGuid(property.Value); break;
+                case "permitId" when kind is "start" or "prepared-start": permit = ReadGuid(property.Value); break;
+                case "attemptId" when kind is "start" or "prepared-start": attempt = ReadGuid(property.Value); break;
                 case "expectedOperationRevision" when kind == "issue":
-                case "expectedPermitRevision" when kind is "start" or "revoke":
+                case "expectedPermitRevision" when kind is "start" or "prepared-start" or "revoke":
                     if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt64(out revision) ||
                         revision < 1 || revision > (kind == "revoke" ? 2 : 1) ||
                         property.Value.GetRawText() != revision.ToString(System.Globalization.CultureInfo.InvariantCulture)) throw Invalid();
+                    break;
+                case "preparedReservedBytes" when kind == "prepared-start":
+                    if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt64(out budget) ||
+                        budget / (1024 * 1024) is < 16 or > 2L * 1024 * 1024 ||
+                        property.Value.GetRawText() != budget.ToString(System.Globalization.CultureInfo.InvariantCulture)) throw Invalid();
                     break;
                 default: throw Invalid();
             }
@@ -329,8 +370,8 @@ internal static class TargetCreationPermitEndpoints
             if (environment == Guid.Empty || intent == Guid.Empty) throw Invalid();
             return new(default, default, default, default, default, 0, environment, intent);
         }
-        if (seen.Count != (kind == "issue" ? 4 : kind == "start" ? 3 : 1) || revision == 0) throw Invalid();
-        return new(operation, permit, attempt, credential, mapping, revision);
+        if (seen.Count != (kind is "issue" or "prepared-start" ? 4 : kind == "start" ? 3 : 1) || revision == 0) throw Invalid();
+        return new(operation, permit, attempt, credential, mapping, revision, PreparedReservedBytes: budget);
     }
 
     private static Guid ReadGuid(JsonElement value) => value.ValueKind == JsonValueKind.String
@@ -344,7 +385,7 @@ internal static class TargetCreationPermitEndpoints
     private static RequestRejectedException Invalid() => new(400, "InvalidTargetCreationPermit");
     private static RequestRejectedException TooLarge() => new(413, "TargetCreationPermitBodyTooLarge");
     private sealed record Input(Guid OperationId, Guid PermitId, Guid AttemptId, Guid CredentialId,
-        Guid EndpointMappingId, long Revision, Guid EnvironmentId = default, Guid RestoreIntentId = default)
+        Guid EndpointMappingId, long Revision, Guid EnvironmentId = default, Guid RestoreIntentId = default, long PreparedReservedBytes = 0)
     {
         public override string ToString() => "TargetCreationPermitHttpInput [NONEXECUTABLE]";
     }

@@ -27,6 +27,7 @@ public sealed record TargetCreationPermitReceipt(Guid PermitId, Guid OperationId
     public Guid? CredentialId { get; init; }
     /// <summary>Immutable selected mapping identity, never an endpoint alias or secret.</summary>
     public Guid? EndpointMappingId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? PreparedReservedBytes { get; init; }
     public bool Executable => false;
     public bool ScheduledJobsMustRemainBlocked => true;

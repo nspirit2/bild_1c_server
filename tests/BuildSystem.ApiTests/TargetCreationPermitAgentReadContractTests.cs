@@ -76,6 +76,15 @@ public sealed class TargetCreationPermitAgentReadContractTests
         if (code is not null) Assert.Equal(code, document.RootElement.GetProperty("code").GetString());
     }
     [Fact]
+    public async Task Prepared_read_is_off_even_when_legacy_read_is_enabled()
+    {
+        using var f = new Factory(); using var c = f.Client();
+        using var response = await c.GetAsync(Route + "/prepared-sql");
+        await Error(response, HttpStatusCode.ServiceUnavailable, "TargetCreationPermitUnavailable");
+        Assert.Equal(0, f.Port.Calls);
+    }
+
+    [Fact]
     public async Task Read_is_default_off_and_each_required_http_gate_blocks_before_port_activation()
     {
         Assert.False(new TargetCreationPermitOptions().AgentReadEnabled);
