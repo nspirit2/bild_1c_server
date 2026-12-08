@@ -1,4 +1,5 @@
 using BuildSystem.Agent;
+using BuildSystem.Agent.Tools;
 using Xunit;
 
 namespace BuildSystem.AgentTests;
@@ -54,6 +55,47 @@ public sealed class PreparedTargetCreationJournalTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => journal.SavePreparedTargetCreationPermitBinding(intent, binding, Budget));
         Assert.Throws<InvalidOperationException>(() => journal.TryBeginPreparedTargetCreation(binding, 1, Budget));
         Assert.True(journal.TryBeginTargetCreation(intent.OperationId, 1, binding.AttemptId).NewlyRecorded);
+    }
+
+    [Fact]
+    public async Task Namespace_failure_quarantines_consumed_attempt_and_replay_never_reacquires()
+    {
+        var (intent, permit) = Fixture();
+        using var journal = new AgentJournal(directory);
+        journal.SaveTargetCreationIntent(intent);
+        journal.SavePreparedTargetCreationPermitBinding(intent, permit, Budget);
+        var sqlMap = Guid.NewGuid();
+        var acquisitions = 0;
+        var guard = new SqlTargetNamespaceGuard(() =>
+        {
+            acquisitions++;
+            throw new InvalidOperationException();
+        }, new() { CanonicalSqlServerId = intent.CanonicalSqlServerId, EndpointMappingId = sqlMap,
+            ExpectedMachineName = "sqlhost", TimeoutSeconds = 5 });
+        var builder = new RacInfobaseCreationRecipe(new()
+        {
+            CanonicalClusterId = intent.CanonicalClusterId, RacClusterId = Guid.NewGuid(),
+            CanonicalSqlServerId = intent.CanonicalSqlServerId, EndpointMappingId = permit.EndpointMappingId!.Value,
+            TrustedRacToolId = "rac", Endpoint = "ras.example:1545", SqlServer = "sql.example",
+            Locale = "ru_RU", WorkingDirectory = Path.GetTempPath(), Timeout = TimeSpan.FromSeconds(10),
+            Enabled = true, ExclusiveNamespaceConfirmed = true
+        });
+        var unexpected = 0;
+        Exception Unexpected() { unexpected++; return new InvalidOperationException(); }
+        var coordinator = new PreparedSqlCreationCoordinator(journal, guard, builder, null!, new()
+        {
+            Enabled = true, TrustedAgentId = permit.AgentId, EndpointMappingId = permit.EndpointMappingId.Value,
+            CanonicalClusterId = intent.CanonicalClusterId, CanonicalSqlServerId = intent.CanonicalSqlServerId,
+            SqlObservationMappingId = sqlMap, RacObservationMappingId = Guid.NewGuid()
+        }, TimeProvider.System);
+        Task<Guid?> Run() => coordinator.RunAsync(intent, permit, Budget, new("cluster", "password", "login", "password"),
+            _ => throw Unexpected(), _ => throw Unexpected(), _ => throw Unexpected(), _ => throw Unexpected(),
+            "sqlhost", "MSSQLSERVER", 5, default);
+        Assert.Null(await Run());
+        Assert.Equal(TargetCreationState.ReconciliationRequired, journal.GetTargetCreationIntent(intent.OperationId)?.State);
+        Assert.Null(await Run());
+        Assert.Equal(1, acquisitions);
+        Assert.Equal(0, unexpected);
     }
 
     public void Dispose() { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
