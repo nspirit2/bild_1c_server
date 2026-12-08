@@ -60,8 +60,9 @@ public sealed class RacInfobaseCreationRecipeException(string code) : Exception(
 public sealed class RacInfobaseCreationCommandRecipe
 {
     internal RacInfobaseCreationCommandRecipe(RacInfobaseCreationScope scope, string generatedName,
-        ProcessCommand command)
+        ProcessCommand command, bool createsDatabase)
     {
+        CreatesDatabase = createsDatabase;
         Scope = scope;
         GeneratedName = generatedName;
         Command = command;
@@ -70,6 +71,7 @@ public sealed class RacInfobaseCreationCommandRecipe
     public RacInfobaseCreationScope Scope { get; }
     public string GeneratedName { get; }
     public ProcessCommand Command { get; }
+    internal bool CreatesDatabase { get; }
     public bool Executable => false;
     public bool ScheduledJobsMustRemainBlocked => true;
     public override string ToString() => "RacInfobaseCreationCommandRecipe [details omitted]";
@@ -191,7 +193,7 @@ public sealed class RacInfobaseCreationRecipe
             credentials.ClusterUser, credentials.ClusterPassword, credentials.SqlUser, credentials.SqlPassword
         });
         var command = new ProcessCommand(toolId, workingDirectory, arguments.AsReadOnly(), timeout, secrets);
-        return new RacInfobaseCreationCommandRecipe(scope, name, command);
+        return new RacInfobaseCreationCommandRecipe(scope, name, command, createDatabase);
     }
 
     private static bool ValidToolId(string? value) =>

@@ -26,6 +26,40 @@ public sealed class RacInfobaseCreationInvocationTests
     }).Prepare(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
         Cluster, Server, Mapping), new(Secrets[0], Secrets[1], Secrets[2], Secrets[3]));
 
+    [Fact]
+    public async Task Prepared_registration_has_a_separate_default_off_entry_and_reuses_the_launch_deadline()
+    {
+        var legacy = Recipe();
+        var prepared = new RacInfobaseCreationCommandRecipe(legacy.Scope, legacy.GeneratedName, legacy.Command with
+        {
+            Arguments = legacy.Command.Arguments.Where(a => a.Value != "--create-database").ToArray()
+        }, createsDatabase: false);
+        var deadline = new ProcessLaunchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
+        var runner = new FakeRunner(async (command, callback, _) =>
+        {
+            Assert.Same(deadline, command.LaunchDeadline);
+            Assert.DoesNotContain(command.Arguments, a => a.Value == "--create-database");
+            Assert.Contains(command.Arguments, a => a.Value == "--scheduled-jobs-deny=on");
+            await Emit(callback, Ack);
+            return Success();
+        });
+        var enabled = Enabled(runner);
+        var wrongLegacy = await Assert.ThrowsAsync<RacInfobaseCreationInvocationException>(() => enabled.RunAsync(prepared));
+        var wrongPrepared = await Assert.ThrowsAsync<RacInfobaseCreationInvocationException>(() => enabled.RegisterPreparedAsync(legacy, deadline, default));
+        Assert.Equal("RacInfobaseCreationModeMismatch", wrongLegacy.Code);
+        Assert.Equal(wrongLegacy.Code, wrongPrepared.Code);
+        var disabled = Assert.Throws<RacInfobaseCreationInvocationException>(() =>
+        {
+            _ = new RacInfobaseCreationInvocation(runner, new()).RegisterPreparedAsync(prepared, deadline, default);
+        });
+        Assert.Equal("RacInfobaseCreationInvocationDisabled", disabled.Code);
+        Assert.Equal(0, runner.Calls);
+        var result = await enabled.RegisterPreparedAsync(prepared, deadline, default);
+        Assert.Equal(1, runner.Calls);
+        Assert.Equal(Infobase, result.ReportedInfobaseId);
+        AssertInert(result);
+    }
+
     private static ProcessResult Success() => new(123, 0, ProcessCompletion.Exited, false);
 
     private static RacInfobaseCreationInvocation Enabled(FakeRunner runner) =>

@@ -60,8 +60,20 @@ public sealed class RacInfobaseCreationInvocation
         return RunCoreAsync(recipe, launchDeadline, cancellationToken);
     }
 
+    /// <summary>Host-only RAC registration of a previously verified prepared database. Requires
+    /// a fresh prepared-mode claim, continued SQL namespace hold and RAC absence; supplies none of them.</summary>
+    internal Task<RacInfobaseCreationOutcome> RegisterPreparedAsync(RacInfobaseCreationCommandRecipe recipe,
+        ProcessLaunchDeadline launchDeadline, CancellationToken cancellationToken)
+    {
+        if (!enabled)
+            throw new RacInfobaseCreationInvocationException("RacInfobaseCreationInvocationDisabled");
+        if (launchDeadline is null)
+            throw new RacInfobaseCreationInvocationException("InvalidRacInfobaseCreationLaunchDeadline");
+        return RunCoreAsync(recipe, launchDeadline, cancellationToken, createsDatabase: false);
+    }
+
     private async Task<RacInfobaseCreationOutcome> RunCoreAsync(RacInfobaseCreationCommandRecipe recipe,
-        ProcessLaunchDeadline? launchDeadline, CancellationToken cancellationToken)
+        ProcessLaunchDeadline? launchDeadline, CancellationToken cancellationToken, bool createsDatabase = true)
     {
         // Gate before touching invocation data, arguments, secrets, or a callback.
         if (!enabled)
@@ -69,6 +81,8 @@ public sealed class RacInfobaseCreationInvocation
         launchDeadline?.DemandNotExpired();
         if (recipe is null)
             throw new RacInfobaseCreationInvocationException("InvalidRacInfobaseCreationRecipe");
+        if (recipe.CreatesDatabase != createsDatabase)
+            throw new RacInfobaseCreationInvocationException("RacInfobaseCreationModeMismatch");
 
         // Recipes are constructible only by the validated factory within this assembly.
         // Reuse the classifier's fixed-code scope validation without inspecting the command.
