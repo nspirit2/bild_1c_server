@@ -59,6 +59,8 @@ public sealed partial class BuildSystemDbContext(DbContextOptions<BuildSystemDbC
         GuardCreationPermits();
         GuardCreationExecutionClaims();
         GuardPendingArchiveCancellations();
+        if (ChangeTracker.Entries<ObservationClosureRecord>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Observation closure receipts are immutable.");
         if (ChangeTracker.Entries<TargetRegistrationEvidenceRecord>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Target registration evidence receipts are immutable.");
         GuardTargetCredentials();
@@ -161,6 +163,7 @@ public sealed partial class BuildSystemDbContext(DbContextOptions<BuildSystemDbC
         ConfigureStageCleanupResultModel(b);
         ConfigureStagingAllocationReleaseModel(b);
         ConfigurePendingArchiveCancellationModel(b);
+        ConfigureObservationClosureModel(b);
         b.Entity<ProjectMembership>().HasKey(x => new { x.UserId, x.ProjectId });
         b.Entity<ArchiveRootProject>().HasKey(x => new { x.RootId, x.ProjectId });
         b.Entity<ProjectPool>().HasKey(x => new { x.ProjectId, x.PoolId });

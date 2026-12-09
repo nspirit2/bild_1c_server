@@ -74,6 +74,9 @@ namespace BuildSystem.Infrastructure.Migrations
 
             modelBuilder.Entity("BuildSystem.Domain.TargetRegistrationEvidenceRecord", b =>
                 {
+                    b.Property<Guid>("ClaimId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTimeOffset>("AcceptedAt")
                         .HasPrecision(7)
                         .HasColumnType("datetimeoffset(7)");
@@ -88,9 +91,6 @@ namespace BuildSystem.Infrastructure.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("CanonicalSqlServerId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<Guid>("ClaimId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("CreationEndpointMappingId")
@@ -173,27 +173,40 @@ namespace BuildSystem.Infrastructure.Migrations
 
                     b.HasKey("ClaimId");
 
-                    b.HasIndex("AttemptId").IsUnique();
+                    b.HasIndex("AttemptId")
+                        .IsUnique();
 
-                    b.HasIndex("OperationId").IsUnique();
+                    b.HasIndex("OperationId")
+                        .IsUnique();
 
-                    b.HasIndex("RacObservationId").IsUnique();
+                    b.HasIndex("RacObservationId")
+                        .IsUnique();
 
-                    b.HasIndex("SqlObservationId").IsUnique();
+                    b.HasIndex("SqlObservationId")
+                        .IsUnique();
 
-                    b.ToTable("TargetRegistrationEvidenceRecords", t =>
+                    b.ToTable("TargetRegistrationEvidenceRecords", null, t =>
                         {
-                            t.UseSqlOutputClause(false);
                             t.HasTrigger("TR_TargetRegistrationEvidenceRecords_AppendOnly");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_AcceptedAt", "DATEPART(TZOFFSET, [AcceptedAt]) = 0");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_CreateDate", "LEN([SqlCreateDate]) BETWEEN 1 AND 33");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_DistinctObservations", "[RacObservationId] <> [SqlObservationId]");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_Ids", "[ClaimId] <> '00000000-0000-0000-0000-000000000000' AND [OperationId] <> '00000000-0000-0000-0000-000000000000' AND [AgentId] <> '00000000-0000-0000-0000-000000000000' AND [AttemptId] <> '00000000-0000-0000-0000-000000000000' AND [PermitId] <> '00000000-0000-0000-0000-000000000000' AND [CredentialId] <> '00000000-0000-0000-0000-000000000000' AND [CreationEndpointMappingId] <> '00000000-0000-0000-0000-000000000000' AND [RestoreIntentId] <> '00000000-0000-0000-0000-000000000000' AND [TargetIncarnationId] <> '00000000-0000-0000-0000-000000000000' AND [ReservationId] <> '00000000-0000-0000-0000-000000000000' AND [CanonicalClusterId] <> '00000000-0000-0000-0000-000000000000' AND [CanonicalSqlServerId] <> '00000000-0000-0000-0000-000000000000' AND [ReportedInfobaseId] <> '00000000-0000-0000-0000-000000000000' AND [RacObservationId] <> '00000000-0000-0000-0000-000000000000' AND [SqlObservationId] <> '00000000-0000-0000-0000-000000000000' AND [RacEndpointMappingId] <> '00000000-0000-0000-0000-000000000000' AND [SqlEndpointMappingId] <> '00000000-0000-0000-0000-000000000000'");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_Names", "LEN([InfobaseName]) > 0 AND LEN([SqlServer]) > 0 AND LEN([DatabaseName]) > 0");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_Positive", "[SqlDatabaseId] > 0 AND [FencingToken] > 0");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_Profile", "[RegistrationProfileId] = N'rac-registration-8.3.22.2557-v1' AND DATALENGTH([RegistrationProfileId]) = 62");
+
                             t.HasCheckConstraint("CK_TargetRegistrationEvidenceRecords_SqlState", "[SqlState] = N'ONLINE' AND DATALENGTH([SqlState]) = 12");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("BuildSystem.Infrastructure.AgentEnrollment", b =>
@@ -941,6 +954,47 @@ namespace BuildSystem.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("EnvironmentReservations");
+                });
+
+            modelBuilder.Entity("BuildSystem.Infrastructure.ObservationClosureRecord", b =>
+                {
+                    b.Property<Guid>("EnvironmentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("ClosedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("EvidenceReceiptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ReservationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RestoreIntentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("EnvironmentId");
+
+                    b.HasIndex("ActorId");
+
+                    b.HasIndex("EvidenceReceiptId")
+                        .IsUnique();
+
+                    b.HasIndex("ReservationId")
+                        .IsUnique();
+
+                    b.HasIndex("RestoreIntentId")
+                        .IsUnique();
+
+                    b.ToTable("ObservationClosures", t =>
+                        {
+                            t.HasTrigger("TR_ObservationClosures_Immutable");
+
+                            t.HasCheckConstraint("CK_ObservationClosures_ClosedAtUtc", "DATEPART(TZOFFSET,[ClosedAt]) = 0");
+                        });
                 });
 
             modelBuilder.Entity("BuildSystem.Infrastructure.PendingArchiveCancellationRecord", b =>
@@ -1726,21 +1780,6 @@ namespace BuildSystem.Infrastructure.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
-            modelBuilder.Entity("BuildSystem.Domain.TargetRegistrationEvidenceRecord", b =>
-                {
-                    b.HasOne("BuildSystem.Domain.TargetCreationExecutionClaim", null)
-                        .WithMany()
-                        .HasForeignKey("ClaimId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("BuildSystem.Infrastructure.CreationOperationRecord", null)
-                        .WithMany()
-                        .HasForeignKey("OperationId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-                });
-
             modelBuilder.Entity("BuildSystem.Domain.TargetCreationExecutionClaim", b =>
                 {
                     b.HasOne("BuildSystem.Infrastructure.TargetCredentialRecord", null)
@@ -1758,6 +1797,21 @@ namespace BuildSystem.Infrastructure.Migrations
                     b.HasOne("BuildSystem.Infrastructure.CreationPermitRecord", null)
                         .WithMany()
                         .HasForeignKey("PermitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BuildSystem.Domain.TargetRegistrationEvidenceRecord", b =>
+                {
+                    b.HasOne("BuildSystem.Domain.TargetCreationExecutionClaim", null)
+                        .WithMany()
+                        .HasForeignKey("ClaimId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BuildSystem.Infrastructure.CreationOperationRecord", null)
+                        .WithMany()
+                        .HasForeignKey("OperationId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -1937,6 +1991,39 @@ namespace BuildSystem.Infrastructure.Migrations
                     b.HasOne("BuildSystem.Infrastructure.EnvironmentPool", null)
                         .WithMany()
                         .HasForeignKey("PoolId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BuildSystem.Infrastructure.ObservationClosureRecord", b =>
+                {
+                    b.HasOne("BuildSystem.Infrastructure.BuildSystemUser", null)
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BuildSystem.Infrastructure.EnvironmentRecord", null)
+                        .WithMany()
+                        .HasForeignKey("EnvironmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BuildSystem.Infrastructure.TargetObservationReceiptRecord", null)
+                        .WithMany()
+                        .HasForeignKey("EvidenceReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BuildSystem.Infrastructure.EnvironmentReservation", null)
+                        .WithMany()
+                        .HasForeignKey("ReservationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BuildSystem.Infrastructure.RestoreIntentRecord", null)
+                        .WithMany()
+                        .HasForeignKey("RestoreIntentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
