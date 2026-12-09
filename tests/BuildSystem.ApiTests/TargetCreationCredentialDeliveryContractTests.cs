@@ -36,7 +36,7 @@ public sealed class TargetCreationCredentialDeliveryContractTests
             throw Failure;
         }
     }
-    private sealed class Factory(bool? enabled = true, bool activationFailure = false, bool rejectedActivation = false) : ApiFactory
+    private sealed class Factory(bool? enabled = true, bool activationFailure = false, bool rejectedActivation = false, bool preparedEnabled = false) : ApiFactory
     {
         public readonly Resolver Port = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -44,7 +44,10 @@ public sealed class TargetCreationCredentialDeliveryContractTests
             base.ConfigureWebHost(builder); builder.UseEnvironment("Development");
             // Final configuration, not an early UseSetting masked by appsettings/environment providers.
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
-            { ["TargetCreationCredentialDelivery:Enabled"] = enabled?.ToString() ?? "false" }));
+            {
+                ["TargetCreationCredentialDelivery:Enabled"] = enabled?.ToString() ?? "false",
+                ["TargetCreationCredentialDelivery:PreparedSqlEnabled"] = preparedEnabled.ToString()
+            }));
             builder.ConfigureServices(s =>
             {
                 s.RemoveAll<ITargetCreationCredentialResolver>();
@@ -79,6 +82,27 @@ public sealed class TargetCreationCredentialDeliveryContractTests
         Assert.Equal(new[] { "code" }, json.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
         if (code is not null) Assert.Equal(code, json.RootElement.GetProperty("code").GetString());
         return text;
+    }
+
+    [Fact]
+    public async Task Prepared_delivery_is_off_even_when_legacy_delivery_is_enabled()
+    {
+        using var factory = new Factory(); using var client = factory.Client();
+        using var response = await client.PostAsync(Route + "/prepared-sql", Body());
+        await Error(response, HttpStatusCode.ServiceUnavailable, "TargetCreationCredentialDeliveryUnavailable");
+        Assert.Equal(0, factory.Port.Calls);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(",\"preparedReservedBytes\":0", true)]
+    [InlineData(",\"preparedReservedBytes\":33554432", false)]
+    public async Task Delivery_rejects_missing_invalid_or_cross_mode_budget(string field, bool prepared)
+    {
+        using var factory = new Factory(preparedEnabled: true); using var client = factory.Client();
+        using var response = await client.PostAsync(Route + (prepared ? "/prepared-sql" : ""), Body(Valid[..^1] + field + "}"));
+        await Error(response, HttpStatusCode.BadRequest, "InvalidTargetCreationCredentialDelivery");
+        Assert.Equal(0, factory.Port.Calls);
     }
 
     [Fact]

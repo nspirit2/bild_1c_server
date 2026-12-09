@@ -64,13 +64,16 @@ builder.Services.AddSingleton(services => new TargetCreationPermitHttpOptions
 });
 builder.Services.AddSingleton(services => new TargetCreationCredentialResolutionOptions
 {
-    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationCredentialResolution:Enabled")
+    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationCredentialResolution:Enabled"),
+    PreparedSqlEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationCredentialResolution:PreparedSqlEnabled")
 });
 builder.Services.AddSingleton(services => new TargetCreationCredentialDeliveryOptions
 {
-    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationCredentialDelivery:Enabled")
+    Enabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationCredentialDelivery:Enabled"),
+    PreparedSqlEnabled = services.GetRequiredService<IConfiguration>().GetValue<bool>("TargetCreationCredentialDelivery:PreparedSqlEnabled")
 });
-builder.Services.AddScoped<ITargetCreationCredentialResolver, SqlTargetCreationCredentialResolver>();
+builder.Services.AddScoped<SqlTargetCreationCredentialResolver>();
+builder.Services.AddScoped<ITargetCreationCredentialResolver>(services => services.GetRequiredService<SqlTargetCreationCredentialResolver>());
 builder.Services.AddSingleton<ITargetCredentialProtector, DataProtectionTargetCredentialProtector>();
 builder.Services.AddSingleton(new TargetCreationDiagnosticsOptions
 {

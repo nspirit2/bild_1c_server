@@ -8,12 +8,14 @@ using BuildSystem.Infrastructure;
 public sealed class TargetCreationCredentialDeliveryOptions
 {
     public bool Enabled { get; init; }
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationCredentialDeliveryOptions [NONEXECUTABLE]";
 }
 
 internal static class TargetCreationCredentialDeliveryEndpoints
 {
     internal const string Path = "/api/agents/target-creation-credentials/resolve";
+    private static readonly JsonSerializerOptions PayloadOptions = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
     private const int MaxBodyBytes = 4096;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -21,10 +23,12 @@ internal static class TargetCreationCredentialDeliveryEndpoints
     {
         // No body binder or output DTO: default binders and exception pages may echo secret data.
         // The marker applies to this route only, not to arbitrary Bearer headers or path prefixes.
-        app.MapPost(Path, DeliverAsync).AllowAnonymous().WithMetadata(new AgentMachineEndpoint());
+        app.MapPost(Path, (HttpContext context) => DeliverAsync(context, false)).AllowAnonymous().WithMetadata(new AgentMachineEndpoint());
+        app.MapPost(Path + "/prepared-sql", (HttpContext context) => DeliverAsync(context, true))
+            .AllowAnonymous().WithMetadata(new AgentMachineEndpoint());
     }
 
-    private static async Task DeliverAsync(HttpContext context)
+    private static async Task DeliverAsync(HttpContext context, bool prepared)
     {
         var response = context.Response;
         response.Headers.CacheControl = "no-store";
@@ -43,7 +47,8 @@ internal static class TargetCreationCredentialDeliveryEndpoints
                 await ErrorAsync(context, 403, "TargetCreationCredentialDeliveryForbidden");
                 return;
             }
-            if (!context.RequestServices.GetRequiredService<TargetCreationCredentialDeliveryOptions>().Enabled)
+            var options = context.RequestServices.GetRequiredService<TargetCreationCredentialDeliveryOptions>();
+            if (!options.Enabled || (prepared && !options.PreparedSqlEnabled))
             {
                 await ErrorAsync(context, 503, "TargetCreationCredentialDeliveryUnavailable");
                 return;
@@ -56,8 +61,12 @@ internal static class TargetCreationCredentialDeliveryEndpoints
                 await ErrorAsync(context, 401, "AgentUnauthorized");
                 return;
             }
-            var input = await ReadAsync(context.Request, context.RequestAborted);
-            using var resolved = await context.RequestServices.GetRequiredService<ITargetCreationCredentialResolver>()
+            var input = await ReadAsync(context.Request, prepared, context.RequestAborted);
+            using var resolved = prepared
+                ? await context.RequestServices.GetRequiredService<SqlTargetCreationCredentialResolver>()
+                    .ResolvePreparedSqlAsync(value[7..], input.PermitId, input.ExpectedPermitRevision, input.AttemptId,
+                        input.CredentialId, input.EndpointMappingId, input.PreparedReservedBytes!.Value, context.RequestAborted)
+                : await context.RequestServices.GetRequiredService<ITargetCreationCredentialResolver>()
                 .ResolveAsync(value[7..], input.PermitId, input.ExpectedPermitRevision,
                     input.AttemptId, input.CredentialId, input.EndpointMappingId, context.RequestAborted);
             // Construct a dedicated response, never serialize the deny-all resolver wrapper. A repeated
@@ -76,8 +85,9 @@ internal static class TargetCreationCredentialDeliveryEndpoints
                 sqlPassword = secrets.SqlPassword,
                 executable = false,
                 scheduledJobsMustRemainBlocked = true,
-                retryAllowed = false
-            });
+                retryAllowed = false,
+                preparedReservedBytes = input.PreparedReservedBytes
+            }, PayloadOptions);
             if (payload.Length > 128 * 1024)
             {
                 await ErrorAsync(context, 503, "TargetCreationCredentialDeliveryUnavailable");
@@ -143,7 +153,7 @@ internal static class TargetCreationCredentialDeliveryEndpoints
         catch (Exception) { context.Abort(); }
     }
 
-    private static async Task<DeliveryInput> ReadAsync(HttpRequest request, CancellationToken ct)
+    private static async Task<DeliveryInput> ReadAsync(HttpRequest request, bool prepared, CancellationToken ct)
     {
         if (!request.HasJsonContentType() || request.Headers.ContentEncoding.Count != 0 ||
             !Microsoft.Net.Http.Headers.MediaTypeHeaderValue.TryParse(request.ContentType, out var mediaType) ||
@@ -167,7 +177,7 @@ internal static class TargetCreationCredentialDeliveryEndpoints
             {
                 AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow, MaxDepth = 4
             });
-            return Parse(document.RootElement);
+            return Parse(document.RootElement, prepared);
         }
         catch (BadHttpRequestException ex)
         {
@@ -181,12 +191,13 @@ internal static class TargetCreationCredentialDeliveryEndpoints
         finally { CryptographicOperations.ZeroMemory(buffer); }
     }
 
-    private static DeliveryInput Parse(JsonElement root)
+    private static DeliveryInput Parse(JsonElement root, bool prepared)
     {
         if (root.ValueKind != JsonValueKind.Object) throw Invalid();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         Guid permitId = default, attemptId = default, credentialId = default, endpointMappingId = default;
         long revision = 0;
+        long? preparedReservedBytes = null;
         foreach (var property in root.EnumerateObject())
         {
             if (!seen.Add(property.Name)) throw Invalid();
@@ -200,12 +211,18 @@ internal static class TargetCreationCredentialDeliveryEndpoints
                 case "attemptId": attemptId = ReadGuid(property.Value); break;
                 case "credentialId": credentialId = ReadGuid(property.Value); break;
                 case "endpointMappingId": endpointMappingId = ReadGuid(property.Value); break;
+                case "preparedReservedBytes" when prepared:
+                    if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt64(out var bytes) ||
+                        bytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024 ||
+                        property.Value.GetRawText() != bytes.ToString(System.Globalization.CultureInfo.InvariantCulture)) throw Invalid();
+                    preparedReservedBytes = bytes;
+                    break;
                 default: throw Invalid();
             }
         }
-        if (seen.Count != 5 || permitId == Guid.Empty || attemptId == Guid.Empty ||
+        if (seen.Count != (prepared ? 6 : 5) || permitId == Guid.Empty || attemptId == Guid.Empty ||
             credentialId == Guid.Empty || endpointMappingId == Guid.Empty) throw Invalid();
-        return new(permitId, revision, attemptId, credentialId, endpointMappingId);
+        return new(permitId, revision, attemptId, credentialId, endpointMappingId, preparedReservedBytes);
     }
 
     private static Guid ReadGuid(JsonElement value)
@@ -221,7 +238,7 @@ internal static class TargetCreationCredentialDeliveryEndpoints
     private static RequestRejectedException TooLarge() => new(413, "TargetCreationCredentialDeliveryBodyTooLarge");
 
     private sealed record DeliveryInput(Guid PermitId, long ExpectedPermitRevision, Guid AttemptId,
-        Guid CredentialId, Guid EndpointMappingId)
+        Guid CredentialId, Guid EndpointMappingId, long? PreparedReservedBytes)
     {
         public override string ToString() => "TargetCreationCredentialDeliveryInput [REDACTED; NONEXECUTABLE]";
     }
