@@ -24,6 +24,12 @@ internal static class SqlPreparedDatabaseCreationBatch
                 THROW 51000, 'Prepared database namespace not held.', 1;
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
                 THROW 51000, 'Prepared database target already exists.', 1;
+            IF (SELECT COUNT(*) FROM sys.master_files WHERE database_id = 3) <> 2
+                OR NOT EXISTS (SELECT 1 FROM sys.master_files WHERE database_id = 3 AND file_id = 1
+                    AND type = 0 AND size BETWEEN 1 AND {plan.InitialSizeMiB * 128})
+                OR NOT EXISTS (SELECT 1 FROM sys.master_files WHERE database_id = 3 AND file_id = 2
+                    AND type = 1 AND size BETWEEN 1 AND {plan.InitialSizeMiB * 128})
+                THROW 51000, 'Prepared database model layout is incompatible.', 1;
             DECLARE @data nvarchar(4000) = CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultDataPath')),
                     @log nvarchar(4000) = CONVERT(nvarchar(4000), SERVERPROPERTY('InstanceDefaultLogPath'));
             IF NULLIF(@data, N'') IS NULL OR NULLIF(@log, N'') IS NULL
