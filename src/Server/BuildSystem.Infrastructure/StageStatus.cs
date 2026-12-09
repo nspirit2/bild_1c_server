@@ -51,14 +51,20 @@ public sealed class SqlStageStatus(BuildSystemDbContext db) : IStageStatus
                 if (receipts.Count != 1) throw Inconsistent();
                 await RequireCancellationProofAsync(db, environment, request, job, reservation, receipts[0], "StageStatusInconsistent", ct);
             }
+            var hasClosure = await db.ObservationClosures.AnyAsync(c => c.EnvironmentId == environment.Id ||
+                c.ReservationId == reservation.Id, ct);
+            var closed = environment.State == "ObservationClosed";
+            if (hasClosure != closed || (closed && (cancellationLike ||
+                !await ObservationClosureProof.Confirmed(db).AnyAsync(c => c.EnvironmentId == environment.Id, ct))))
+                throw Inconsistent();
             var lease = cancellationLike ? null : await db.AgentLeases.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == job.Id, ct);
             var receipt = cancellationLike ? null : await StagedArtifactObservation.ReadAsync(db, job, request,
                 reservation, lease, "StageStatusInconsistent", ct);
             var artifact = receipt?.Artifact;
-            var restoreIntent = cancellationLike ? null : await RestoreIntentStatus.ReadAsync(db, environment, request, job, reservation,
+            var restoreIntent = cancellationLike || closed ? null : await RestoreIntentStatus.ReadAsync(db, environment, request, job, reservation,
                 lease, artifact, "StageStatusInconsistent", ct);
             var now = await db.Database.SqlQuery<DateTimeOffset>($"SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00') AS [Value]").SingleAsync(ct);
-            var code = cancellationLike ? StageCancellationProof.Code : Classify(job, environment, request, reservation, lease, artifact, now);
+            var code = cancellationLike ? StageCancellationProof.Code : closed ? "ObservationClosed" : Classify(job, environment, request, reservation, lease, artifact, now);
             var result = new StageStatusView(environment.Id, request.Id, job.Id, job.State, environment.State,
                 request.State, reservation.State, reservation.StagingBytes, environment.HasUnsettledProvisioningOperation,
                 artifact?.ArtifactId, artifact?.State, lease?.State, lease?.ExpiresAt, code, now)

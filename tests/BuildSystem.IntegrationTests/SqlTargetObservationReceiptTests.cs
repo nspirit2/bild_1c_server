@@ -99,6 +99,11 @@ public sealed class SqlTargetObservationReceiptTests
         var retained = await db.EnvironmentReservations.AsNoTracking().SingleAsync(Ct);
         Assert.Equal("Held", retained.State);
         Assert.Equal(10, retained.StagingBytes);
+        var status = Assert.IsType<StageStatusView>(await new SqlStageStatus(db).GetAsync(seed.Owner, seed.Order.EnvironmentId, Ct));
+        Assert.Equal("ObservationClosed", status.EnvironmentState);
+        Assert.Equal("StageCompleted", status.JobState);
+        Assert.Equal("ContentVerified", status.ArtifactState);
+        Assert.False(status.Unsettled);
         Assert.Equal("QuotaExceeded", (await Assert.ThrowsAsync<RequestRejectedException>(() => Order("staging-full"))).Code);
         await db.ArchiveRoots.ExecuteUpdateAsync(s => s.SetProperty(x => x.MaxStagingBytes, 20L), Ct);
         await db.EnvironmentPools.ExecuteUpdateAsync(s => s.SetProperty(x => x.MaxStagingBytes, 20L), Ct);
