@@ -394,6 +394,7 @@ app.MapTargetRegistrationEvidenceEndpoints();
 app.MapTargetCredentials();
 app.MapTargetCreationDiagnostics();
 app.MapPendingArchiveCancellationEndpoints();
+app.MapObservationClosure();
 app.MapTargetCreationDiagnosticsUi();
 app.MapTargetCredentialsUi();
 app.MapGet("/api/auth/me", (ClaimsPrincipal user) => Results.Ok(new

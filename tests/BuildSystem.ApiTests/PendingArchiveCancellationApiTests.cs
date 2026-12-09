@@ -75,6 +75,23 @@ public sealed class PendingArchiveCancellationApiTests
         }
     }
 
+    [Fact]
+    public async Task Observation_closure_requires_cookie_and_csrf_and_is_disabled_by_default()
+    {
+        using var factory = new Factory();
+        var route = $"/api/test-environments/{Guid.NewGuid():D}/observation-closures";
+        var body = new { expectedRestoreIntentId = Guid.NewGuid(), evidenceReceiptId = Guid.NewGuid() };
+        using var anonymous = factory.Client(human: false);
+        using var unauthenticated = await anonymous.PostAsJsonAsync(route, body);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        using var client = factory.Client();
+        using var missingCsrf = await client.PostAsJsonAsync(route, body);
+        await Error(missingCsrf, HttpStatusCode.BadRequest, "InvalidCsrfToken");
+        await Csrf(client);
+        using var disabled = await client.PostAsJsonAsync(route, body);
+        await Error(disabled, HttpStatusCode.Conflict, "ObservationClosureDisabled");
+    }
+
     private static string Route(Guid id) => $"/api/test-environments/{id:D}/pending-archive-cancellations";
     private static Task<HttpResponseMessage> Post(HttpClient client, Guid env, Guid job) =>
         client.PostAsJsonAsync(Route(env), new { expectedJobId = job });
