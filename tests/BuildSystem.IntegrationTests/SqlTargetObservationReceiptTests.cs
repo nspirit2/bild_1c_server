@@ -18,7 +18,7 @@ public sealed class SqlTargetObservationReceiptTests
         TargetObservationAssignment Assignment);
 
     // Local copy of the private assignment fixture; no existing test/helper files are changed.
-    private static async Task<Seed> PrepareAsync(SqlServerTestDatabase sql)
+    private static async Task<Seed> PrepareAsync(SqlServerTestDatabase sql, bool stageOnly = false)
     {
         await sql.ApplyMigrationsAsync();
         var admin = new Actor(Guid.NewGuid(), true); var owner = new Actor(Guid.NewGuid(), false);
@@ -52,7 +52,7 @@ public sealed class SqlTargetObservationReceiptTests
         await control.RegisterAsync(new(agent, ticket.EnrollmentId, ticket.Token, "receipt-worker"), Ct);
         var credential = await control.ApproveAsync(admin, agent, Ct);
         var order = await new SqlEnvironmentOrders(db).CreateAsync(owner, "receipt-order",
-            new(project, "receipt", "archive", new(version), 7), Ct);
+            new(project, "receipt", stageOnly ? "archive-stage-only" : "archive", new(version), 7), Ct);
         var grant = Assert.IsType<StageLeaseGrant>(await new SqlArchiveStageControl(db,
             new ArchiveStageOptions { Enabled = true }).PollAsync(credential.Token, Ct));
         var staged = new ReportStagedArtifact(grant.JobId, grant.FencingToken, grant.Plan.ReservationId,
@@ -68,6 +68,62 @@ public sealed class SqlTargetObservationReceiptTests
         var assignment = await new SqlTargetObservations(db, options)
             .RequestAsync(owner, order.EnvironmentId, restore.RestoreIntentId, Ct);
         return new(admin, owner, project, pool, root, order, credential, options, assignment);
+    }
+
+    [SqlServerFact]
+    public async Task Observation_closure_releases_environment_quota_but_retains_staging_and_replays_once()
+    {
+        await using var sql = await SqlServerTestDatabase.CreateAsync();
+        var seed = await PrepareAsync(sql, stageOnly: true);
+        var report = Report(seed) with { ObservedAt = DateTimeOffset.UtcNow };
+        await SubmitAsync(sql, seed, report);
+        await using var db = sql.NewContext();
+        var pool = await db.EnvironmentPools.SingleAsync(Ct);
+        pool.MaxConcurrentProvisioning = 1;
+        pool.MaxStagingBytes = 10;
+        var root = await db.ArchiveRoots.SingleAsync(Ct);
+        root.MaxStagingBytes = 10;
+        await db.SaveChangesAsync(Ct);
+        var orders = new SqlEnvironmentOrders(db);
+        var version = await db.DiskArchiveVersions.Select(v => v.Id).SingleAsync(Ct);
+        Task<OrderReceipt> Order(string key) => orders.CreateAsync(seed.Owner, key,
+            new(seed.Project, "next", "archive-stage-only", new(version), 7), Ct);
+        Assert.Equal("QuotaExceeded", (await Assert.ThrowsAsync<RequestRejectedException>(() => Order("before"))).Code);
+
+        var closure = new SqlObservationClosures(db, enabled: true);
+        var first = await closure.CloseAsync(seed.Owner, seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct);
+        Assert.True(first.NewlyRecorded);
+        var replay = await closure.CloseAsync(seed.Owner, seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct);
+        Assert.Equal(first with { NewlyRecorded = false }, replay);
+        Assert.Single(await db.ObservationClosures.AsNoTracking().ToListAsync(Ct));
+        var retained = await db.EnvironmentReservations.AsNoTracking().SingleAsync(Ct);
+        Assert.Equal("Held", retained.State);
+        Assert.Equal(10, retained.StagingBytes);
+        Assert.Equal("QuotaExceeded", (await Assert.ThrowsAsync<RequestRejectedException>(() => Order("staging-full"))).Code);
+        await db.ArchiveRoots.ExecuteUpdateAsync(s => s.SetProperty(x => x.MaxStagingBytes, 20L), Ct);
+        await db.EnvironmentPools.ExecuteUpdateAsync(s => s.SetProperty(x => x.MaxStagingBytes, 20L), Ct);
+        Assert.NotEqual(seed.Order.EnvironmentId, (await Order("staging-available")).EnvironmentId);
+    }
+
+    [SqlServerFact]
+    public async Task Observation_closure_rejects_presence_and_preserves_original_reservation()
+    {
+        await using var sql = await SqlServerTestDatabase.CreateAsync();
+        var seed = await PrepareAsync(sql, stageOnly: true);
+        var report = Report(seed) with { ObservedAt = DateTimeOffset.UtcNow, Outcome = TargetObservationOutcome.InfobaseObservedPresent };
+        await SubmitAsync(sql, seed, report);
+        await using (var db = sql.NewContext())
+        {
+            var closure = new SqlObservationClosures(db, enabled: true);
+            var error = await Assert.ThrowsAsync<RequestRejectedException>(() => closure.CloseAsync(seed.Owner,
+                seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct));
+            Assert.Equal("ObservationClosureMismatch", error.Code);
+        }
+        await using var verify = sql.NewContext();
+        Assert.Empty(await verify.ObservationClosures.ToListAsync(Ct));
+        var environment = await verify.TestEnvironments.SingleAsync(Ct);
+        Assert.Equal("Requested", environment.State);
+        Assert.True(environment.HasUnsettledProvisioningOperation);
     }
 
     private static ReportTargetObservation Report(Seed seed) => new(Guid.NewGuid(), seed.Assignment,
