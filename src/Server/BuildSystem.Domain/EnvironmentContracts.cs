@@ -2,7 +2,7 @@ namespace BuildSystem.Domain;
 
 public enum EnvironmentState
 {
-    Requested, Provisioning, Preparing, Ready, Failed, Expired, Deleting, Deleted, NeedsAttention, Cancelled
+    Requested, Provisioning, Preparing, Ready, Failed, Expired, Deleting, Deleted, NeedsAttention, Cancelled, ObservationClosed
 }
 
 public enum EnvironmentKind { Empty, Restored }

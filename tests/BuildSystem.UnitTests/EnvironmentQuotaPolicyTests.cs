@@ -87,6 +87,20 @@ public sealed class EnvironmentQuotaPolicyTests
     }
 
     [Fact]
+    public void Verified_observation_closure_releases_environment_quota_but_requires_exact_terminal_state()
+    {
+        var closed = Entry(EnvironmentState.ObservationClosed, 2000) with { HasVerifiedObservationClosure = true };
+        var limits = Limits with { MaxActiveEnvironments = 1 };
+        var budget = Budget with { MaxConcurrentProvisioning = 1 };
+        Assert.True(Decide([closed], limits, budget).Allowed);
+        foreach (var invalid in new[] { closed with { HasVerifiedObservationClosure = false },
+                     closed with { HasUnsettledProvisioningOperation = true },
+                     closed with { State = EnvironmentState.Requested },
+                     closed with { HasVerifiedPreLeaseCancellation = true } })
+            Assert.Equal("InvalidSnapshot", Assert.Throws<DomainRuleException>(() => Decide([invalid], limits, budget)).Code);
+    }
+
+    [Fact]
     public void OwnerQuotaSpansPoolsAndPoolCapacitySpansOwners()
     {
         Assert.Equal("OwnerStorageExceeded", Decide([Entry(EnvironmentState.Ready, 950, pool: Guid.NewGuid())]).RejectionCode);
