@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Http.Headers;
@@ -14,6 +15,7 @@ public sealed class TargetCreationCredentialHttpClientOptions
     public required Uri BaseUri { get; init; }
     public int TimeoutSeconds { get; init; } = 30;
     public bool Enabled { get; init; }
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationCredentialHttpClientOptions [REDACTED; NONEXECUTABLE]";
 }
 
@@ -119,6 +121,9 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
     private readonly Uri _destination;
     private readonly TimeSpan _timeout;
     private readonly bool _enabled;
+    private readonly bool _preparedSqlEnabled;
+    private static readonly JsonSerializerOptions RequestOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private const string BudgetField = "preparedReservedBytes";
     private readonly Func<string> _credentialProvider;
     private int _disposed;
 
@@ -146,6 +151,7 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
             _destination = new Uri(options!.BaseUri, "/api/agents/target-creation-credentials/resolve");
             _timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             _enabled = options.Enabled;
+            _preparedSqlEnabled = options.PreparedSqlEnabled;
             _credentialProvider = credentialProvider!;
             _http = new HttpClient(trustedHandler!, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         }
@@ -156,11 +162,18 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
         }
     }
 
-    public async Task<TargetCreationDeliveredCredentials> ResolveAsync(TargetCreationCredentialRequest request,
-        CancellationToken cancellationToken = default)
+    public Task<TargetCreationDeliveredCredentials> ResolveAsync(TargetCreationCredentialRequest request,
+        CancellationToken cancellationToken = default) => ResolveCoreAsync(request, null, cancellationToken);
+
+    public Task<TargetCreationDeliveredCredentials> ResolvePreparedSqlAsync(TargetCreationCredentialRequest request,
+        long reservedBytes, CancellationToken cancellationToken = default) => ResolveCoreAsync(request, reservedBytes, cancellationToken);
+
+    private async Task<TargetCreationDeliveredCredentials> ResolveCoreAsync(TargetCreationCredentialRequest request,
+        long? preparedReservedBytes, CancellationToken cancellationToken)
     {
         // Disabled is the first gate, even for a canceled or malformed call.
-        if (!_enabled) throw new TargetCreationCredentialTransportException();
+        if (!_enabled || (preparedReservedBytes is { } budget &&
+            (!_preparedSqlEnabled || budget / (1024 * 1024) is < 16 or > 2L * 1024 * 1024))) throw new TargetCreationCredentialTransportException();
         TargetCreationDeliveredCredentials? result = null;
         byte[]? bytes = null;
         try
@@ -185,7 +198,8 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
             if (string.IsNullOrEmpty(credential) || credential.Length > 256 ||
                 credential.StartsWith("Bearer", StringComparison.OrdinalIgnoreCase) ||
                 credential.Any(c => c < '!' || c > '~' || c is ',' or ';')) Fail();
-            using (var message = new HttpRequestMessage(HttpMethod.Post, _destination))
+            var destination = preparedReservedBytes is null ? _destination : new Uri(_destination.AbsoluteUri + "/prepared-sql");
+            using (var message = new HttpRequestMessage(HttpMethod.Post, destination))
             {
                 message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
                 message.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
@@ -194,8 +208,9 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
                     expectedPermitRevision = request.ExpectedPermitRevision,
                     attemptId = request.AttemptId,
                     credentialId = request.CredentialId,
-                    endpointMappingId = request.EndpointMappingId
-                }));
+                    endpointMappingId = request.EndpointMappingId,
+                    preparedReservedBytes
+                }, RequestOptions));
                 message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
                 var sending = _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
                 HttpResponseMessage response;
@@ -210,7 +225,7 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
                     Check();
                     // Error and redirect bodies are never opened or read.
                     if (response.StatusCode != HttpStatusCode.OK ||
-                        response.RequestMessage?.RequestUri != _destination || response.Content is null ||
+                        response.RequestMessage?.RequestUri != destination || response.Content is null ||
                         response.Headers.CacheControl?.NoStore != true ||
                         response.Content.Headers.ContentLength is > MaximumResponseBytes ||
                         response.Content.Headers.ContentEncoding.Count != 0) Fail();
@@ -247,7 +262,7 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
                     Check();
                     _ = StrictUtf8.GetCharCount(bytes, 0, count);
                     using var document = JsonDocument.Parse(bytes.AsMemory(0, count), new JsonDocumentOptions { MaxDepth = 4 });
-                    result = Parse(document.RootElement, request);
+                    result = Parse(document.RootElement, request, preparedReservedBytes);
                     Check();
                 }
             }
@@ -268,13 +283,17 @@ public sealed class TargetCreationCredentialHttpClient : ITargetCreationCredenti
         }
     }
 
-    private static TargetCreationDeliveredCredentials Parse(JsonElement root, TargetCreationCredentialRequest request)
+    private static TargetCreationDeliveredCredentials Parse(JsonElement root, TargetCreationCredentialRequest request, long? preparedReservedBytes)
     {
         if (root.ValueKind != JsonValueKind.Object) Fail();
         var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var property in root.EnumerateObject())
-            if (!ResponseNames.Contains(property.Name, StringComparer.Ordinal) || !fields.TryAdd(property.Name, property.Value)) Fail();
-        if (fields.Count != ResponseNames.Length) Fail();
+            if ((!ResponseNames.Contains(property.Name, StringComparer.Ordinal) &&
+                 (preparedReservedBytes is null || property.Name != BudgetField)) || !fields.TryAdd(property.Name, property.Value)) Fail();
+        if (fields.Count != ResponseNames.Length + (preparedReservedBytes is null ? 0 : 1)) Fail();
+        if (preparedReservedBytes is { } expected &&
+            (!fields.TryGetValue(BudgetField, out var budget) || budget.ValueKind != JsonValueKind.Number ||
+             budget.GetRawText() != expected.ToString(CultureInfo.InvariantCulture))) Fail();
         RequireGuid(fields["permitId"], request.PermitId);
         RequireGuid(fields["attemptId"], request.AttemptId);
         RequireGuid(fields["credentialId"], request.CredentialId);

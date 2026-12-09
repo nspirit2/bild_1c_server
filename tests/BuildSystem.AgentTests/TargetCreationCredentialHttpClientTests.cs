@@ -52,6 +52,38 @@ public sealed class TargetCreationCredentialHttpClientTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => send(request, cancellationToken);
     }
 
+    [Theory]
+    [InlineData(true, "33554433", 1)]
+    [InlineData(true, "33554432", 1)]
+    [InlineData(true, null, 1)]
+    [InlineData(false, "33554433", 0)]
+    public async Task Prepared_resolution_requires_opt_in_and_exact_budget(bool enabled, string? returnedBudget, int expectedCalls)
+    {
+        var input = Request();
+        var calls = 0;
+        var tokenLoads = 0;
+        using var client = new TargetCreationCredentialHttpClient(new Handler(async (request, ct) =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/agents/target-creation-credentials/resolve/prepared-sql", request.RequestUri!.AbsolutePath);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal(33554433L, json.RootElement.GetProperty("preparedReservedBytes").GetInt64());
+            var body = Json(input);
+            return Reply(request, returnedBudget is null ? body : Change(body, "preparedReservedBytes", returnedBudget));
+        }), new() { BaseUri = new Uri("https://credentials.example/"), Enabled = true, PreparedSqlEnabled = enabled },
+            () => { tokenLoads++; return Token; });
+        Task<TargetCreationDeliveredCredentials> Resolve() => client.ResolvePreparedSqlAsync(input, 33554433L);
+        if (enabled && returnedBudget == "33554433")
+        {
+            using var delivered = await Resolve();
+            Assert.False(delivered.Executable);
+        }
+        else await Failure(Resolve);
+        Assert.Equal(expectedCalls, calls);
+        Assert.Equal(expectedCalls, tokenLoads);
+    }
+
     [Fact]
     public async Task Resolve_posts_exact_five_pins_and_refreshes_bearer_once_per_explicit_call()
     {
