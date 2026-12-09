@@ -9,6 +9,46 @@ internal sealed class PreparedSqlCreationCoordinator(
     AgentJournal journal, SqlTargetNamespaceGuard guard, RacInfobaseCreationRecipe builder,
     RacInfobaseCreationInvocation rac, TargetCreationOneShotOptions pins, TimeProvider clock)
 {
+    internal async Task<Guid?> RunWithTransportAsync(TargetCreationIntent intent, TargetCreationPermitBinding permit,
+        long reservedBytes, RacInfobaseCreationCredentials credentials,
+        TargetCreationPermitHttpClient permits, TargetCreationExecutionClaimHttpClient claims,
+        Func<CancellationToken, Task> demandPairedAbsence, Func<CancellationToken, Task> demandRacAbsence,
+        Func<CancellationToken, Task<DbConnection>> openTargetReader, string machine, string instance,
+        int timeoutSeconds, CancellationToken ct)
+    {
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!MatchesHost(intent, permit, timeoutSeconds) ||
+                journal.GetTargetCreationIntent(intent.OperationId) is not { State: TargetCreationState.IntentRecorded, Revision: 1 } initial ||
+                initial.Intent != intent)
+                return null;
+            var metadata = await permits.GetPreparedSqlAsync(intent, permit, reservedBytes, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (metadata.TargetIntent != intent || metadata.ScopeBinding != permit) return null;
+            journal.SavePreparedTargetCreationPermitBinding(intent, permit, reservedBytes);
+
+            async Task<TargetCreationExecutionClaimGrant> StartAndClaim(CancellationToken token)
+            {
+                var start = await permits.RecordPreparedSqlStartAsync(intent, permit, reservedBytes, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (!start.NewlyRecorded || start.TargetIntent != intent || start.ScopeBinding != permit)
+                    throw new InvalidOperationException("PreparedSqlStartNotFresh");
+                return await claims.ClaimPreparedSqlAsync(intent, permit, reservedBytes, token).ConfigureAwait(false);
+            }
+
+            return await RunAsync(intent, permit, reservedBytes, credentials, StartAndClaim,
+                demandPairedAbsence, demandRacAbsence, openTargetReader, machine, instance, timeoutSeconds, ct).ConfigureAwait(false);
+        }
+        catch (Exception) { return null; }
+    }
+
+    private bool MatchesHost(TargetCreationIntent intent, TargetCreationPermitBinding permit, int timeoutSeconds) =>
+        pins.Enabled && pins.TrustedAgentId == permit.AgentId && pins.EndpointMappingId == permit.EndpointMappingId &&
+        pins.CanonicalClusterId == intent.CanonicalClusterId && pins.CanonicalSqlServerId == intent.CanonicalSqlServerId &&
+        pins.RacObservationMappingId != Guid.Empty && pins.SqlObservationMappingId != Guid.Empty &&
+        timeoutSeconds is >= 1 and <= 60;
+
     internal async Task<Guid?> RunAsync(TargetCreationIntent intent, TargetCreationPermitBinding permit,
         long reservedBytes, RacInfobaseCreationCredentials credentials,
         Func<CancellationToken, Task<TargetCreationExecutionClaimGrant>> claimOnce,
@@ -20,11 +60,9 @@ internal sealed class PreparedSqlCreationCoordinator(
         try
         {
             ct.ThrowIfCancellationRequested();
-            if (!pins.Enabled || pins.TrustedAgentId != permit.AgentId || pins.EndpointMappingId != permit.EndpointMappingId ||
-                pins.CanonicalClusterId != intent.CanonicalClusterId || pins.CanonicalSqlServerId != intent.CanonicalSqlServerId ||
-                pins.RacObservationMappingId == Guid.Empty || pins.SqlObservationMappingId == Guid.Empty ||
+            if (!MatchesHost(intent, permit, timeoutSeconds) ||
                 journal.GetTargetCreationIntent(intent.OperationId)?.Intent != intent ||
-                journal.GetTargetCreationPermitBinding(intent.OperationId) != permit || timeoutSeconds is < 1 or > 60)
+                journal.GetTargetCreationPermitBinding(intent.OperationId) != permit)
                 return null;
             var plan = SqlPreparedDatabaseCreationPlan.Create(intent.ReservationId, reservedBytes);
             RacInfobaseCreationScope scope = new(intent.OperationId, permit.PermitId, permit.AttemptId,
