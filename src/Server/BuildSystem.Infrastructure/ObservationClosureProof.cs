@@ -19,7 +19,7 @@ internal static class ObservationClosureProof
               r.State == "Held" && r.StagingBytes > 0 && r.Id == e.ReservationId && r.OwnerId == e.OwnerId && r.PoolId == e.PoolId &&
               i.EnvironmentId == e.Id && i.ReservationId == r.Id && i.PoolId == r.PoolId && i.RequestId == q.Id &&
               !i.Executable && i.ScheduledJobsMustRemainBlocked &&
-              q.EnvironmentId == e.Id && q.OwnerId == e.OwnerId && q.ProjectId == e.ProjectId && q.JobId == j.Id &&
+              q.State == "Pending" && q.EnvironmentId == e.Id && q.OwnerId == e.OwnerId && q.ProjectId == e.ProjectId && q.JobId == j.Id &&
               j.RequestId == q.Id && j.EnvironmentId == e.Id && j.Kind == "ObserveArchiveStage" && j.State == "StageCompleted" &&
               a.State == "ContentVerified" && a.JobId == j.Id && a.ReservationId == r.Id && a.AgentId == i.AgentId &&
               a.FencingToken == i.FencingToken && a.SizeBytes == r.StagingBytes &&
