@@ -5,7 +5,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 // Reject misspelled commands/extra flags before configuration, token IO or worker startup.
-if (!CleanupDeliveryCommand.SupportedArguments(args) && !TargetObservationCommand.IsObservationCommand(args) &&
+var preparedSqlCommand = PreparedSqlCreationHostCommand.TryParse(args, out var preparedSqlPermitId);
+if (!preparedSqlCommand && !CleanupDeliveryCommand.SupportedArguments(args) && !TargetObservationCommand.IsObservationCommand(args) &&
     !TargetCreationStartCommand.IsStartCommand(args) && !TargetCreationOneShotCommand.IsOneShotCommand(args) &&
     !TargetCreationOneShotReadinessCommand.IsReadinessCommand(args) &&
     !AgentReadinessIdentityHostCommand.IsProbeCommand(args) &&
@@ -18,6 +19,11 @@ if (!CleanupDeliveryCommand.SupportedArguments(args) && !TargetObservationComman
 // Positional explicit command arguments are not configuration key/value overrides.
 HostApplicationBuilder builder;
 try { builder = Host.CreateApplicationBuilder(Array.Empty<string>()); }
+catch (Exception) when (preparedSqlCommand)
+{
+    Environment.ExitCode = await PreparedSqlCreationHostCommand.EmitAsync(Console.Out, "PreparedSqlCreationUnavailable", 5);
+    return;
+}
 catch (Exception) when (TargetRegistrationEvidenceDeliveryHostCommand.IsCommand(args))
 {
     Environment.ExitCode = await TargetRegistrationEvidenceDeliveryHostCommand.WriteConfigurationFailureAsync(Console.Out);
@@ -78,6 +84,15 @@ if (TargetCreationOneShotReadinessCommand.IsReadinessCommand(args))
 {
     Environment.ExitCode = await TargetCreationOneShotReadinessCommand.RunAsync(builder.Configuration, Console.Out);
     return; // Offline static checks only: no worker, token load, journal open or host command.
+}
+if (preparedSqlCommand)
+{
+    using var cancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
+    Console.CancelKeyPress += cancel;
+    try { Environment.ExitCode = await PreparedSqlCreationHostCommand.RunAsync(preparedSqlPermitId, builder.Configuration, Console.Out, cancellation.Token); }
+    finally { Console.CancelKeyPress -= cancel; }
+    return;
 }
 if (TargetCreationOneShotCommand.TryParse(args, out var oneShotPermitId))
 {

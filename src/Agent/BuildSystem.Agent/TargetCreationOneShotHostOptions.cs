@@ -36,12 +36,14 @@ public sealed class TargetCreationOneShotHostOptions
     public int CreationTimeoutSeconds { get; init; } = 120;
 
     /// <summary>Disabled binding ignores all other members; enabled binding accepts only flat known scalars.</summary>
-    public static TargetCreationOneShotHostOptions Bind(IConfiguration configuration)
+    public static TargetCreationOneShotHostOptions Bind(IConfiguration configuration) => BindSection(configuration, "Agent:TargetCreationOneShot");
+
+    internal static TargetCreationOneShotHostOptions BindSection(IConfiguration configuration, string sectionPath)
     {
         try
         {
             ArgumentNullException.ThrowIfNull(configuration);
-            var section = configuration.GetSection("Agent:TargetCreationOneShot");
+            var section = configuration.GetSection(sectionPath);
             if (section.Value is not null || section.GetSection(nameof(Enabled)).GetChildren().Any())
                 throw new InvalidOperationException();
             if (!section.GetValue<bool>(nameof(Enabled))) return new();
