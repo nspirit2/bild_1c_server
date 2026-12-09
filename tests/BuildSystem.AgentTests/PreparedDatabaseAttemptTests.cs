@@ -27,7 +27,7 @@ public sealed class PreparedDatabaseAttemptTests
         Assert.False(recipe.Executable);
         Assert.DoesNotContain(recipe.Command.Arguments, a => a.Value == "--create-database");
         Assert.Contains(recipe.Command.Arguments, a => a.Value == "--scheduled-jobs-deny=on");
-        Assert.Equal(new[] { "begin", "paired-absence", "create", "rac-absence", "observe", "register", "dispose" },
+        Assert.Equal(new[] { "begin", "paired-absence", "create", "rac-absence", "observe", "register", "observe", "dispose" },
             attempt.Events.Where(e => e != "current"));
         var createIndex = attempt.Events.IndexOf("create");
         var registerIndex = attempt.Events.IndexOf("register");
@@ -71,6 +71,17 @@ public sealed class PreparedDatabaseAttemptTests
         Assert.Null(await attempt.RunAsync());
         Assert.Equal(mismatch == "hold" ? 0 : 1, attempt.CreateCalls);
         Assert.Equal(0, attempt.RegisterCalls);
+        AssertDisposedOnce(attempt);
+    }
+
+    [Fact]
+    public async Task Rac_ack_is_not_reported_if_file_caps_drift_after_registration()
+    {
+        var attempt = new Attempt { Mismatch = "post-registration-budget" };
+        Assert.Null(await attempt.RunAsync());
+        Assert.Equal(1, attempt.CreateCalls);
+        Assert.Equal(1, attempt.RegisterCalls);
+        Assert.Equal(2, attempt.Events.Count(e => e == "observe"));
         AssertDisposedOnce(attempt);
     }
 
@@ -194,7 +205,7 @@ public sealed class PreparedDatabaseAttemptTests
             var created = CreatedEvidence ?? throw new InvalidOperationException("Create not observed.");
             var evidence = created with { ReadId = readId, PreparationMarker = Mismatch == "observed-marker" ? Guid.NewGuid() : created.PreparationMarker };
             IReadOnlyCollection<SqlPreparedDatabaseFile> files =
-                [new(1, 0, 0, 1024, 1024, 1024, false), new(2, 1, 0, 1024, Mismatch == "file-budget" ? -1 : 1024, 1024, false)];
+                [new(1, 0, 0, 1024, 1024, 1024, false), new(2, 1, 0, 1024, (Mismatch == "file-budget" || (Mismatch == "post-registration-budget" && RegisterCalls != 0)) ? -1 : 1024, 1024, false)];
             return Task.FromResult((evidence, files));
         }
 

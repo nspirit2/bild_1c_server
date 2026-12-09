@@ -76,6 +76,12 @@ internal static class PreparedDatabaseAttempt
                 acknowledgement = await hold.RegisterOnceAsync(recipe, deadline, ct).ConfigureAwait(false);
                 // No retry even if the result is uncertain or the namespace/claim was lost.
                 await DemandCurrentAsync().ConfigureAwait(false);
+                if (acknowledgement == Guid.Empty) return null;
+                var finalReadId = Guid.NewGuid();
+                var (afterRegistration, finalFiles) = await hold.ObserveAsync(finalReadId, ct).ConfigureAwait(false);
+                if (afterRegistration is null || afterRegistration.ReadId != finalReadId || finalReadId == readId ||
+                    !SqlPreparedDatabaseContinuity.Matches(binding, plan, created, afterRegistration, finalFiles)) return null;
+                await DemandCurrentAsync().ConfigureAwait(false);
             }
             Check();
             return acknowledgement != Guid.Empty ? acknowledgement : null;
