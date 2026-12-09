@@ -88,7 +88,7 @@ public sealed class PreparedTargetCreationJournalTests : IDisposable
             CanonicalClusterId = intent.CanonicalClusterId, CanonicalSqlServerId = intent.CanonicalSqlServerId,
             SqlObservationMappingId = sqlMap, RacObservationMappingId = Guid.NewGuid()
         }, TimeProvider.System);
-        Task<Guid?> Run() => coordinator.RunAsync(intent, permit, Budget, new("cluster", "password", "login", "password"),
+        Task<Guid?> Run() => coordinator.RunAsync(intent, permit, Budget, _ => throw Unexpected(),
             _ => throw Unexpected(), _ => throw Unexpected(), _ => throw Unexpected(), _ => throw Unexpected(),
             "sqlhost", "MSSQLSERVER", 5, default);
         Assert.Null(await Run());

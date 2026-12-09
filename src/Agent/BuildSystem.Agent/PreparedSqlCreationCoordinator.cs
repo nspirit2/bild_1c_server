@@ -10,7 +10,7 @@ internal sealed class PreparedSqlCreationCoordinator(
     RacInfobaseCreationInvocation rac, TargetCreationOneShotOptions pins, TimeProvider clock)
 {
     internal async Task<Guid?> RunWithTransportAsync(TargetCreationIntent intent, TargetCreationPermitBinding permit,
-        long reservedBytes, RacInfobaseCreationCredentials credentials,
+        long reservedBytes, TargetCreationCredentialHttpClient credentials,
         TargetCreationPermitHttpClient permits, TargetCreationExecutionClaimHttpClient claims,
         Func<CancellationToken, Task> demandPairedAbsence, Func<CancellationToken, Task> demandRacAbsence,
         Func<CancellationToken, Task<DbConnection>> openTargetReader, string machine, string instance,
@@ -37,7 +37,17 @@ internal sealed class PreparedSqlCreationCoordinator(
                 return await claims.ClaimPreparedSqlAsync(intent, permit, reservedBytes, token).ConfigureAwait(false);
             }
 
-            return await RunAsync(intent, permit, reservedBytes, credentials, StartAndClaim,
+            async Task<RacInfobaseCreationCredentials> Resolve(CancellationToken token)
+            {
+                var request = new TargetCreationCredentialRequest(permit.PermitId, 2, permit.AttemptId,
+                    permit.CredentialId!.Value, permit.EndpointMappingId!.Value);
+                using var delivered = await credentials.ResolvePreparedSqlAsync(request, reservedBytes, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                var secrets = delivered.ReadSecrets();
+                return new(secrets.ClusterUser, secrets.ClusterPassword, secrets.SqlUser, secrets.SqlPassword);
+            }
+
+            return await RunAsync(intent, permit, reservedBytes, Resolve, StartAndClaim,
                 demandPairedAbsence, demandRacAbsence, openTargetReader, machine, instance, timeoutSeconds, ct).ConfigureAwait(false);
         }
         catch (Exception) { return null; }
@@ -50,7 +60,7 @@ internal sealed class PreparedSqlCreationCoordinator(
         timeoutSeconds is >= 1 and <= 60;
 
     internal async Task<Guid?> RunAsync(TargetCreationIntent intent, TargetCreationPermitBinding permit,
-        long reservedBytes, RacInfobaseCreationCredentials credentials,
+        long reservedBytes, Func<CancellationToken, Task<RacInfobaseCreationCredentials>> resolveCredentials,
         Func<CancellationToken, Task<TargetCreationExecutionClaimGrant>> claimOnce,
         Func<CancellationToken, Task> demandPairedAbsence, Func<CancellationToken, Task> demandRacAbsence,
         Func<CancellationToken, Task<DbConnection>> openTargetReader, string machine, string instance,
@@ -68,7 +78,6 @@ internal sealed class PreparedSqlCreationCoordinator(
             RacInfobaseCreationScope scope = new(intent.OperationId, permit.PermitId, permit.AttemptId,
                 intent.ReservationId, intent.TargetIncarnationId, intent.CanonicalClusterId, intent.CanonicalSqlServerId,
                 permit.EndpointMappingId!.Value);
-            builder.Validate(scope, credentials);
             var binding = new SqlPreparedDatabaseBinding(scope, reservedBytes);
             var begun = journal.TryBeginPreparedTargetCreation(permit, 1, reservedBytes);
             if (!begun.NewlyRecorded) return null;
@@ -115,6 +124,10 @@ internal sealed class PreparedSqlCreationCoordinator(
                 }
                 return Task.CompletedTask;
             }
+            var credentials = await resolveCredentials(duration.Token).ConfigureAwait(false);
+            duration.Token.ThrowIfCancellationRequested();
+            deadline.DemandNotExpired();
+            builder.Validate(scope, credentials);
             // Ownership is transferred to the kernel only after it asks for the hold. The outer
             // lease also disposes on pre-kernel failures. The lease's disposal is idempotent.
             var hold = new PreparedDatabasePhysicalHold(binding, plan, lease, rac, deadline, machine, instance,
