@@ -37,6 +37,7 @@ on:
       - test/cleanup-http-concurrency
       - feat/dt-restore-planning
       - test/dt-plan-contract
+      - test/observation-closure-sql
 
 permissions:
   contents: read
