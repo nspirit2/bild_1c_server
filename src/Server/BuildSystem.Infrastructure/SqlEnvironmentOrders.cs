@@ -59,6 +59,7 @@ public sealed class SqlEnvironmentOrders(BuildSystemDbContext db) : IEnvironment
             var provenCancellations = from cancellation in db.PendingArchiveCancellations
                                       join jobId in StageCancellationProof.ProvenJobIds(db) on cancellation.JobId equals jobId
                                       select cancellation;
+            var provenClosures = ObservationClosureProof.Confirmed(db);
             var rows = await (from r in db.EnvironmentReservations
                               join environment in db.TestEnvironments on r.Id equals environment.ReservationId into environments
                               from e in environments.DefaultIfEmpty()
@@ -70,6 +71,8 @@ public sealed class SqlEnvironmentOrders(BuildSystemDbContext db) : IEnvironment
                                   Environment = e,
                                   VerifiedCancellation = provenCancellations.Any(c => c.ReservationId == r.Id &&
                                       c.EnvironmentId == e.Id && c.RequestId == e.RequestId && c.PoolId == r.PoolId),
+                                   VerifiedClosure = provenClosures.Any(c => c.EnvironmentId == e.Id && c.ReservationId == r.Id),
+                                   HasClosureReceipt = db.ObservationClosures.Any(c => c.EnvironmentId == e.Id || c.ReservationId == r.Id),
                                   HasCancellationReceipt = db.PendingArchiveCancellations.Any(c => c.ReservationId == r.Id ||
                                       c.EnvironmentId == e.Id || c.RequestId == e.RequestId ||
                                       db.EnvironmentRequests.Any(q => q.Id == e.RequestId && q.JobId == c.JobId))
@@ -84,10 +87,12 @@ public sealed class SqlEnvironmentOrders(BuildSystemDbContext db) : IEnvironment
                     r.OwnerId == Guid.Empty || r.PoolId == Guid.Empty || r.ReservedBytes <= 0 ||
                     !Enum.TryParse<EnvironmentState>(e.State, out var state) || state.ToString() != e.State ||
                     (state == EnvironmentState.Deleted && e.HasUnsettledProvisioningOperation) ||
+                     (state == EnvironmentState.ObservationClosed) != row.VerifiedClosure ||
+                     row.HasClosureReceipt != row.VerifiedClosure ||
                     (!row.VerifiedCancellation && (state == EnvironmentState.Cancelled || row.HasCancellationReceipt || IsReleased(r.State))))
                     throw Reject(409, "QuotaExceeded");
                 snapshot.Add(new EnvironmentQuotaEntry(r.Id, r.OwnerId, r.PoolId, r.ReservedBytes, state,
-                    e.HasUnsettledProvisioningOperation, row.VerifiedCancellation));
+                    e.HasUnsettledProvisioningOperation, row.VerifiedCancellation, row.VerifiedClosure));
             }
             var reservationId = Guid.NewGuid();
             var name = "bs_test_" + reservationId.ToString("N");
