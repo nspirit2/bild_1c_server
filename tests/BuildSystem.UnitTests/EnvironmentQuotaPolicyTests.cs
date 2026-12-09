@@ -77,6 +77,16 @@ public sealed class EnvironmentQuotaPolicyTests
     }
 
     [Fact]
+    public void Clearing_only_the_unsettled_flag_on_a_requested_environment_does_not_release_the_pool_slot()
+    {
+        var requested = Entry(EnvironmentState.Requested, owner: Guid.NewGuid(), unsettled: true);
+        var singleSlot = Budget with { MaxConcurrentProvisioning = 1 };
+        Assert.Equal("PoolProvisioningExceeded", Decide([requested], budget: singleSlot).RejectionCode);
+        Assert.Equal("PoolProvisioningExceeded", Decide([requested with { HasUnsettledProvisioningOperation = false }],
+            budget: singleSlot).RejectionCode);
+    }
+
+    [Fact]
     public void OwnerQuotaSpansPoolsAndPoolCapacitySpansOwners()
     {
         Assert.Equal("OwnerStorageExceeded", Decide([Entry(EnvironmentState.Ready, 950, pool: Guid.NewGuid())]).RejectionCode);
