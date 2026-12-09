@@ -29,7 +29,9 @@ public sealed class SqlStageStatus(BuildSystemDbContext db) : IStageStatus
             if (request is null) throw Inconsistent();
             var job = await db.EnvironmentJobs.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.JobId, ct);
             if (job is null) throw Inconsistent();
-            if (job.Kind != "ProvisionArchive")
+            // Keep the legacy status scope for active orders; expose observation jobs only after settlement.
+            if (job.Kind != "ProvisionArchive" &&
+                !(job.Kind == "ObserveArchiveStage" && environment.State == "ObservationClosed"))
             {
                 await tx.CommitAsync(ct);
                 return null;
