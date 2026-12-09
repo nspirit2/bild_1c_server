@@ -362,11 +362,12 @@ public sealed class SqlTargetNamespaceGuardTests
         await using var lease = await Guard(connection).AcquireAsync(scope);
         var plan = SqlPreparedDatabaseCreationPlan.Create(scope.ReservationId, 32L * 1024 * 1024);
         var binding = new SqlPreparedDatabaseBinding(new(scope.OperationId, Guid.NewGuid(), scope.AttemptId,
-            scope.ReservationId, Guid.NewGuid(), Guid.NewGuid(), scope.CanonicalSqlServerId, Guid.NewGuid()), plan.ReservedBytes);
+            scope.ReservationId, Guid.NewGuid(), Guid.NewGuid(), scope.CanonicalSqlServerId, scope.EndpointMappingId), plan.ReservedBytes);
         var marker = Guid.NewGuid();
         var deadline = new ProcessLaunchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
         Task Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, deadline, default);
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { AttemptId = Guid.NewGuid() } }));
+        await Unavailable(() => Create(binding with { Scope = binding.Scope with { EndpointMappingId = Guid.NewGuid() } }));
         Assert.Empty(connection.Writes);
         connection.FailureAt = fail ? 3 : int.MinValue;
         if (fail) await Unavailable(() => Create(binding));

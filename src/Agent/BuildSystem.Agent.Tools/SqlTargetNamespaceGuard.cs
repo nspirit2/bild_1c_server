@@ -304,10 +304,10 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
         if (binding?.Scope is not { } scope || plan is null || launchDeadline is null || marker == Guid.Empty ||
             binding.ReservedBytes != plan.ReservedBytes || plan.ReservationId != Scope.ReservationId ||
             scope.OperationId != Scope.OperationId || scope.AttemptId != Scope.AttemptId ||
-            scope.ReservationId != Scope.ReservationId || scope.CanonicalSqlServerId != Scope.CanonicalSqlServerId)
+            scope.ReservationId != Scope.ReservationId || scope.CanonicalSqlServerId != Scope.CanonicalSqlServerId ||
+            scope.EndpointMappingId != Scope.EndpointMappingId)
             throw SqlTargetNamespaceGuard.Unavailable();
-        // Scope.EndpointMappingId identifies the SQL observation mapping, not the creation pair.
-        // The host must validate both mappings as part of the current claim.
+        // The namespace lease uses the creation pair; observation submappings are validated separately.
         using var deadline = new SqlTargetNamespaceDeadline(timeoutSeconds, ct);
         try
         {

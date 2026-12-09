@@ -30,7 +30,7 @@ internal sealed class PreparedDatabasePhysicalHold(
         var scope = binding.Scope;
         if (Volatile.Read(ref closed) != 0 || scope.OperationId != lease.Scope.OperationId ||
             scope.AttemptId != lease.Scope.AttemptId || scope.ReservationId != lease.Scope.ReservationId ||
-            scope.CanonicalSqlServerId != lease.Scope.CanonicalSqlServerId)
+            scope.CanonicalSqlServerId != lease.Scope.CanonicalSqlServerId || scope.EndpointMappingId != lease.Scope.EndpointMappingId)
             throw Rejected();
         deadline.DemandNotExpired();
         await demandCurrentClaim(ct).ConfigureAwait(false);

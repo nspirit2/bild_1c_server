@@ -70,7 +70,7 @@ public sealed class PreparedTargetCreationJournalTests : IDisposable
         {
             acquisitions++;
             throw new InvalidOperationException();
-        }, new() { CanonicalSqlServerId = intent.CanonicalSqlServerId, EndpointMappingId = sqlMap,
+        }, new() { CanonicalSqlServerId = intent.CanonicalSqlServerId, EndpointMappingId = permit.EndpointMappingId!.Value,
             ExpectedMachineName = "sqlhost", TimeoutSeconds = 5 });
         var builder = new RacInfobaseCreationRecipe(new()
         {

@@ -74,8 +74,11 @@ internal sealed class PreparedSqlCreationCoordinator(
             if (!begun.NewlyRecorded) return null;
             owned = begun.Record;
 
-            var lockScope = new SqlTargetNamespaceScope(scope.OperationId, scope.AttemptId, scope.ReservationId,
-                scope.CanonicalSqlServerId, pins.SqlObservationMappingId);
+            var bridge = TargetCreationScopeBridge.Prepare(begun.Record, permit, pins.TrustedAgentId,
+                pins.CanonicalClusterId, pins.CanonicalSqlServerId, pins.EndpointMappingId,
+                pins.RacObservationMappingId, pins.SqlObservationMappingId);
+            if (bridge.CreationScope != scope) throw new InvalidOperationException("PreparedSqlScopeMismatch");
+            var lockScope = bridge.NamespaceScope;
             await using var lease = await guard.AcquireAsync(lockScope, ct).ConfigureAwait(false);
             await lease.CheckHeldAsync(ct).ConfigureAwait(false);
             await demandPairedAbsence(ct).ConfigureAwait(false);
