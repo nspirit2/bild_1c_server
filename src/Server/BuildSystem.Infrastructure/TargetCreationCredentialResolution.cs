@@ -12,6 +12,7 @@ namespace BuildSystem.Infrastructure;
 public sealed class TargetCreationCredentialResolutionOptions
 {
     public bool Enabled { get; init; }
+    public bool PreparedSqlEnabled { get; init; }
     public override string ToString() => "TargetCreationCredentialResolutionOptions [NONEXECUTABLE]";
 }
 
@@ -70,15 +71,28 @@ public sealed class SqlTargetCreationCredentialResolver(BuildSystemDbContext db,
     private readonly SqlTargetCreationOperations ledger = new(db, creation);
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    public async Task<TargetCreationResolvedCredentials> ResolveAsync(string token, Guid permitId,
-        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId, CancellationToken ct)
+    public Task<TargetCreationResolvedCredentials> ResolveAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId, CancellationToken ct) =>
+        ResolveCoreAsync(token, permitId, expectedPermitRevision, attemptId, credentialId, endpointMappingId, null, ct);
+
+    // Internal server composition only. No secret-delivery HTTP route is enabled here.
+    public Task<TargetCreationResolvedCredentials> ResolvePreparedSqlAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId,
+        long reservedBytes, CancellationToken ct) =>
+        ResolveCoreAsync(token, permitId, expectedPermitRevision, attemptId, credentialId, endpointMappingId, reservedBytes, ct);
+
+    private async Task<TargetCreationResolvedCredentials> ResolveCoreAsync(string token, Guid permitId,
+        long expectedPermitRevision, Guid attemptId, Guid credentialId, Guid endpointMappingId,
+        long? preparedBudget, CancellationToken ct)
     {
         // All gates and request-shape checks precede SQL, including the independently disabled store.
         if (!options.Enabled || !permits.Enabled || !permits.AgentStartEnabled ||
-            !permits.CredentialBindingEnabled || !creation.Enabled || !credentialOptions.Enabled)
+            !permits.CredentialBindingEnabled || !creation.Enabled || !credentialOptions.Enabled ||
+            (preparedBudget is not null && (!options.PreparedSqlEnabled || !permits.PreparedSqlEnabled)))
             throw Reject(409, "TargetCreationCredentialResolutionDisabled");
         if (permitId == Guid.Empty || attemptId == Guid.Empty || credentialId == Guid.Empty ||
-            endpointMappingId == Guid.Empty || expectedPermitRevision != 2)
+            endpointMappingId == Guid.Empty || expectedPermitRevision != 2 ||
+            (preparedBudget is { } bytes && bytes / (1024 * 1024) is < 16 or > 2L * 1024 * 1024))
             throw Reject(400, "InvalidTargetCreationCredentialResolution");
 
         try
@@ -109,7 +123,10 @@ public sealed class SqlTargetCreationCredentialResolver(BuildSystemDbContext db,
                         .SingleOrDefaultAsync(x => x.RestoreIntentId == operation.RestoreIntentId, ct) ?? throw Unavailable();
                     if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
                     await ledger.Admission(intent, ct);
-                    _ = SqlTargetCreationPermits.Receipt(permit, operation, intent, false);
+                    _ = SqlTargetCreationPermits.Receipt(permit, operation, intent, false, preparedBudget);
+                    if (preparedBudget is { } expected &&
+                        await SqlTargetCreationPermits.RequirePreparedBudget(db, intent, ct) != expected)
+                        throw Unavailable();
 
                     var now = await db.Database.SqlQuery<DateTimeOffset>(
                         $"SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00') AS [Value]").SingleAsync(ct);

@@ -44,6 +44,23 @@ public sealed class PreparedSqlPermitBarrierTests
         Assert.Equal(code, error.Code);
     }
 
+    [Theory]
+    [InlineData(false, true, 33554432L, "TargetCreationCredentialResolutionDisabled")]
+    [InlineData(true, false, 33554432L, "TargetCreationCredentialResolutionDisabled")]
+    [InlineData(true, true, 0L, "InvalidTargetCreationCredentialResolution")]
+    public async Task Prepared_credential_resolution_checks_mode_and_budget_before_sql(
+        bool resolutionEnabled, bool permitEnabled, long budget, string code)
+    {
+        using var db = new BuildSystemDbContext(new DbContextOptionsBuilder<BuildSystemDbContext>().Options);
+        var resolver = new SqlTargetCreationCredentialResolver(db,
+            new() { Enabled = true, AgentStartEnabled = true, CredentialBindingEnabled = true, PreparedSqlEnabled = permitEnabled },
+            new() { Enabled = true }, null!, new() { Enabled = true },
+            new() { Enabled = true, PreparedSqlEnabled = resolutionEnabled });
+        var error = await Assert.ThrowsAsync<RequestRejectedException>(() => resolver.ResolvePreparedSqlAsync(
+            "unused", Guid.NewGuid(), 2, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), budget, default));
+        Assert.Equal(code, error.Code);
+    }
+
     [Fact]
     public void Prepared_read_has_a_separate_default_off_gate()
     {
