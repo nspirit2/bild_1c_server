@@ -90,11 +90,17 @@ public sealed class SqlTargetObservationReceiptTests
             new(seed.Project, "next", "archive-stage-only", new(version), 7), Ct);
         Assert.Equal("QuotaExceeded", (await Assert.ThrowsAsync<RequestRejectedException>(() => Order("before"))).Code);
 
-        var closure = new SqlObservationClosures(db, enabled: true);
-        var first = await closure.CloseAsync(seed.Owner, seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct);
-        Assert.True(first.NewlyRecorded);
-        var replay = await closure.CloseAsync(seed.Owner, seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct);
+        async Task<ObservationClosureReceipt> Close()
+        {
+            await using var contender = sql.NewContext();
+            return await new SqlObservationClosures(contender, enabled: true).CloseAsync(seed.Owner,
+                seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct);
+        }
+        var results = await Task.WhenAll(Close(), Close());
+        var first = Assert.Single(results, x => x.NewlyRecorded);
+        var replay = Assert.Single(results, x => !x.NewlyRecorded);
         Assert.Equal(first with { NewlyRecorded = false }, replay);
+        Assert.Equal(replay, await Close());
         Assert.Single(await db.ObservationClosures.AsNoTracking().ToListAsync(Ct));
         var retained = await db.EnvironmentReservations.AsNoTracking().SingleAsync(Ct);
         Assert.Equal("Held", retained.State);
