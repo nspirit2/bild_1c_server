@@ -137,6 +137,23 @@ public sealed class SqlTargetObservationReceiptTests
         Assert.True(environment.HasUnsettledProvisioningOperation);
     }
 
+    [SqlServerFact]
+    public async Task Observation_closure_cannot_settle_legacy_provisioning_even_with_both_targets_absent()
+    {
+        await using var sql = await SqlServerTestDatabase.CreateAsync();
+        var seed = await PrepareAsync(sql);
+        var report = Report(seed) with { ObservedAt = DateTimeOffset.UtcNow };
+        await SubmitAsync(sql, seed, report);
+        var baseline = await LifecycleAsync(sql);
+        await using var db = sql.NewContext();
+        var closure = new SqlObservationClosures(db, enabled: true);
+        var error = await Assert.ThrowsAsync<RequestRejectedException>(() => closure.CloseAsync(seed.Owner,
+            seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct));
+        Assert.Equal("ObservationClosureMismatch", error.Code);
+        Assert.False(await db.ObservationClosures.AnyAsync(Ct));
+        Assert.Equal(baseline, await LifecycleAsync(sql));
+    }
+
     private static ReportTargetObservation Report(Seed seed) => new(Guid.NewGuid(), seed.Assignment,
         Guid.NewGuid(), Guid.NewGuid(), TargetObservationOutcome.BothObservedAbsent,
         new DateTimeOffset(2026, 11, 3, 9, 30, 0, TimeSpan.Zero).AddTicks(1234567));
