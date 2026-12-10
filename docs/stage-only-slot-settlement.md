@@ -17,10 +17,38 @@
 
 - API: `POST /api/test-environments/{id}/observation-closures`, включение только через `ObservationClosure:Enabled`. HTTPS, штатный пользователь-владелец с действующим членством или администратор, CSRF. Для этого окружения передать `expectedRestoreIntentId=ab6b9adb-e550-47e9-b6c5-eea3a14590e7` и `evidenceReceiptId=287f09e1-2089-46a6-83bb-a68f6f46fba5` в JSON. Старая квитанция подтверждает историю, не текущую доступность.
 - 09.12.2026: под учётными записями с полной видимостью точное имя `bs_test_cfb65e37b64d4f5c9006dbbcb9042ab2` не найдено ни в инвентаре RAC, ни на MSSQLSERVER. Операций создания для плана — 0, незавершённых аренд — 0. Найден ровно один ожидаемый держатель слота.
-- На рабочем каталоге `BuildSystem` последняя миграция — `20261123074152_PendingArchiveCancellations`. Нужны две добавочные миграции: поле бюджета разрешения и журнал закрытий. Сборка API и идемпотентный скрипт от текущей миграции до `ObservationClosure` подготовлены из `82e67f1`; SHA-256 скрипта `5cc62211cdca8f62c1ca7d65fe469b082c967ea4cba88c227b1df857b7c11542`. 09.12.2026 после успешного [SQL CI](https://github.com/nspirit2/bild_1c_server/actions/runs/48271241615) обе миграции применены только в `BuildSystem`; подтверждены записи истории, пустой журнал закрытий и активный триггер неизменяемости. Первый запуск скрипта откатился на UTF-8 BOM, повтор после корректного декодирования завершился успешно.
+- До обновления последней миграцией рабочего каталога `BuildSystem` была `20261123074152_PendingArchiveCancellations`. Выпуск добавляет поле бюджета разрешения и журнал закрытий. Сборка API и идемпотентный скрипт от текущей миграции до `ObservationClosure` подготовлены из `82e67f1`; SHA-256 скрипта `5cc62211cdca8f62c1ca7d65fe469b082c967ea4cba88c227b1df857b7c11542`. 09.12.2026 после успешного [SQL CI](https://github.com/nspirit2/bild_1c_server/actions/runs/48271241615) обе миграции применены только в `BuildSystem`; подтверждены записи истории, пустой журнал закрытий и активный триггер неизменяемости. Первый запуск скрипта откатился на UTF-8 BOM, повтор после корректного декодирования завершился успешно.
 - Перед применением: подтвердить SQL CI выбранного выпуска, сохранить конфигурацию и проверенную резервную копию только каталога метаданных, убедиться в правах API на чтение и вставку квитанции, не включать создание/restore/выдачу полномочий, повторить сверку SQL и RAC непосредственно перед единственным POST. После POST сверить квитанцию, `ObservationClosed`, завершённое задание, `Held` и все `16687989` байтов staging. Отключить флаг закрытия. Не откатывать историю миграцией Down.
 - Резервная копия каталога метаданных от 09.12.2026 09:26:19 UTC: `BuildSystem-pre-observation-closure-20261209T092619Z-2ce373914cea404c8ccfacaa6578e9ab.bak`, 10 574 336 байтов, `COPY_ONLY` + `CHECKSUM`, проверена `RESTORE VERIFYONLY WITH CHECKSUM`. Восстановление не выполнялось.
 - Исправленный пакет API `56b0bcf` содержит 91 файл без production-конфигурации; SHA-256 ZIP `558e4e5c00ff7c2d5ce4698db8d9ec9bbf6aff80f67f40e759296b9b3b6a626a`. При переключении сохранить существующие production-конфигурацию, keyring и identity пула. Оператор выполняет POST из своей штатной сессии BuildSystem: CSRF-токен получить через `GET /api/auth/csrf`, затем передать его в `X-CSRF-TOKEN`. Не пересылать cookie и пароли. При таймауте сначала прочитать состояние окружения и квитанцию, не повторять POST вслепую.
 - IIS переключён на `56b0bcf-verified`, копия конфигурации `BuildSystem-pre-56b0bcf-20261209T093802Z`. Хеши всех 91 файлов сверены, рабочая конфигурация скопирована без изменений. HTTPS с проверкой корпоративной цепочки: `/stage` — 200, `/api/auth/me` и анонимный POST закрытия — 401. Флаг закрытия выключен; авторизованный POST ещё не выполнен.
 - Последняя сверка после выкладки: IIS-пользователь SQL имеет `SELECT` и `INSERT` для квитанций и `UPDATE` для окружений (проверка прав без записи). У владельца есть членство в проекте, в BuildSystem есть действующий администратор. Окружение остаётся `Requested`/unsettled, job `StageCompleted`, квитанций и операций создания для него нет, SQL-цель отсутствует, staging — 16 687 989 байтов. Нужна штатная сессия владельца или администратора на согласованное окно; доступ Windows/SQL не заменяет вход в BuildSystem.
 - Для следующего сценария создания пул по-прежнему не допущен: `IsolationVerified`, `ResourceLimitVerified` и `ScheduledJobsSuppressionVerified` равны `false`. Закрытие слота не меняет эти флаги и не даёт разрешения на создание.
+
+### Однократный запрос оператора
+
+Только после подтверждения свежей проверки SQL/RAC и сообщения о включении флага. Выполнить в консоли браузера на вкладке BuildSystem, не передавая токен или cookie. Скрипт не повторяет POST при ошибке:
+
+```js
+await (async () => {
+  if (location.origin !== "https://sk-cicd-1c-01.erkapharm.ru") throw new Error("Wrong origin");
+  const options = { credentials: "same-origin", redirect: "error", cache: "no-store" };
+  const me = await fetch("/api/auth/me", options);
+  if (!me.ok) throw new Error(`Not signed in: ${me.status}`);
+  const csrf = await fetch("/api/auth/csrf", options);
+  if (!csrf.ok) throw new Error(`CSRF: ${csrf.status}`);
+  const { token } = await csrf.json();
+  if (typeof token !== "string" || !token) throw new Error("Missing CSRF token");
+  const response = await fetch("/api/test-environments/54825511-35c9-4fe5-a51f-d46c00ea8251/observation-closures", {
+    ...options, method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": token },
+    body: JSON.stringify({
+      expectedRestoreIntentId: "ab6b9adb-e550-47e9-b6c5-eea3a14590e7",
+      evidenceReceiptId: "287f09e1-2089-46a6-83bb-a68f6f46fba5"
+    })
+  });
+  console.log("Observation closure HTTP", response.status);
+})();
+```
+
+Сообщить только HTTP-статус. Даже при `200` закрытие подтверждается отдельной сверкой журнала и квот. При сетевой ошибке не повторять запрос до сверки.
