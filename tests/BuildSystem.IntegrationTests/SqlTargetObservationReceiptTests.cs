@@ -96,6 +96,13 @@ public sealed class SqlTargetObservationReceiptTests
             return await new SqlObservationClosures(contender, enabled: true).CloseAsync(seed.Owner,
                 seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct);
         }
+        // The enrollment fixture's administrator flag is not an Identity role in this database.
+        var denied = await Assert.ThrowsAsync<RequestRejectedException>(() =>
+            new SqlObservationClosures(db, enabled: true).CloseAsync(seed.Admin, seed.Order.EnvironmentId,
+                seed.Assignment.RestoreIntentId, report.ReceiptId, Ct));
+        Assert.Equal((404, "ObservationClosureNotFound"), (denied.StatusCode, denied.Code));
+        Assert.False(await db.ObservationClosures.AnyAsync(Ct));
+
         var results = await Task.WhenAll(Close(), Close());
         var first = Assert.Single(results, x => x.NewlyRecorded);
         var replay = Assert.Single(results, x => !x.NewlyRecorded);
