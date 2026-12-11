@@ -70,8 +70,26 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - run: dotnet restore BuildSystem.slnx --locked-mode
-      - run: dotnet test tests/BuildSystem.IntegrationTests/BuildSystem.IntegrationTests.csproj --configuration Release --no-restore --logger trx --results-directory TestResults
+      - name: Restore locked dependencies
+        shell: bash
+        run: |
+          set +e
+          log_file=$(mktemp)
+          dotnet restore BuildSystem.slnx --locked-mode --verbosity minimal 2>&1 | tee "$log_file"
+          restore_status=${PIPESTATUS[0]}
+          set -e
+          if (( restore_status != 0 )); then
+            codes=$(python3 - "$log_file" <<'PY'
+          import pathlib, re, sys
+          text = pathlib.Path(sys.argv[1]).read_text(errors='replace')
+          print(', '.join(sorted(set(re.findall(r'\b(?:error|warning)\s+((?:NU|NETSDK|MSB)\d{4})\b', text)))) or 'none')
+          PY
+            )
+            echo "::error title=Locked dependency restore failed::dotnet exit ${restore_status}; diagnostic codes: ${codes}. See the restore step log for details."
+          fi
+          exit "$restore_status"
+      - id: sql-tests
+        run: dotnet test tests/BuildSystem.IntegrationTests/BuildSystem.IntegrationTests.csproj --configuration Release --no-restore --logger trx --results-directory TestResults
       - name: Report failed SQL test locations without input values
         if: failure()
         shell: python
@@ -99,7 +117,7 @@ jobs:
           assert len(results) >= 320, 'SQL suite missing expected test coverage'
           assert passed == len(results), 'SQL tests failed or were skipped'
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() && steps.sql-tests.outcome != 'skipped' && steps.sql-tests.outcome != '' }}
         with:
           name: sql-integration-results
           path: TestResults/*.trx
