@@ -78,6 +78,22 @@ public sealed class TargetCreationOneShotCliTests : IDisposable
         Assert.DoesNotContain("private-invalid-json", result.Stdout, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task PreparedCommandWithLegacyEnabledRemainsDisabledInActualProcess()
+    {
+        var result = await RunAgent(["run-prepared-sql-creation-once", Permit], "true");
+        Assert.Equal(3, result.ExitCode);
+        Assert.Empty(result.Stderr);
+        using var document = JsonDocument.Parse(result.Stdout);
+        var receipt = document.RootElement;
+        Assert.Equal("PreparedSqlCreationDisabled", receipt.GetProperty("status").GetString());
+        Assert.False(receipt.GetProperty("executable").GetBoolean());
+        Assert.False(receipt.GetProperty("ready").GetBoolean());
+        Assert.False(receipt.GetProperty("retryAllowed").GetBoolean());
+        Assert.True(receipt.GetProperty("scheduledJobsMustRemainBlocked").GetBoolean());
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+    }
+
     private static void AssertRejected(Result result)
     {
         Assert.Equal(64, result.ExitCode);
