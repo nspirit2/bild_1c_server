@@ -16,6 +16,28 @@ internal static class PreparedSqlCreationHostCommand
             Guid.TryParseExact(args[1], "D", out permitId) && permitId != Guid.Empty;
     }
 
+    internal static (TargetCreationPermitBinding Binding, long Bytes) ReadPermit(Guid permitId,
+        TargetCreationOneShotHostOptions options, IConfiguration configuration)
+    {
+        var expected = configuration.GetRequiredSection("Agent:PreparedSqlPermit");
+        string[] fields = ["PermitId", "AttemptId", "RestoreIntentId", "ArtifactId", "IssuedAt", "ReservedBytes"];
+        var children = expected.GetChildren().ToArray();
+        if (expected.Value is not null || children.Length != fields.Length ||
+            children.Any(c => c.GetChildren().Any() || !fields.Contains(c.Key, StringComparer.OrdinalIgnoreCase)))
+            throw new InvalidOperationException();
+        Guid Pin(string key) => expected[key] is { Length: 36 } text &&
+            Guid.TryParseExact(text, "D", out var id) && id != Guid.Empty ? id : throw new InvalidOperationException();
+        if (Pin("PermitId") != permitId || !DateTimeOffset.TryParseExact(expected["IssuedAt"], "O",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var issued) || issued.Offset != TimeSpan.Zero ||
+            !long.TryParse(expected["ReservedBytes"], NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) ||
+            bytes <= 0 || bytes.ToString(CultureInfo.InvariantCulture) != expected["ReservedBytes"])
+            throw new InvalidOperationException();
+        var binding = new TargetCreationPermitBinding(permitId, options.OperationId, Pin("AttemptId"),
+            Pin("RestoreIntentId"), Pin("ArtifactId"), options.AgentId, issued, issued.AddMinutes(5))
+        { CredentialId = options.CredentialId, EndpointMappingId = options.EndpointMappingId };
+        return (binding, bytes);
+    }
+
     internal static async Task<int> RunAsync(Guid permitId, IConfiguration configuration, TextWriter output, CancellationToken ct)
     {
         string status;
@@ -47,17 +69,7 @@ internal static class PreparedSqlCreationHostCommand
             }
             else
             {
-                var expected = configuration.GetRequiredSection("Agent:PreparedSqlPermit");
-                Guid Pin(string key) => Guid.TryParseExact(expected[key], "D", out var id) && id != Guid.Empty
-                    ? id : throw new InvalidOperationException();
-                var time = expected["IssuedAt"];
-                if (Pin("PermitId") != permitId || !DateTimeOffset.TryParseExact(time, "O", CultureInfo.InvariantCulture,
-                    DateTimeStyles.None, out var issued) || issued.Offset != TimeSpan.Zero ||
-                    !long.TryParse(expected["ReservedBytes"], NumberStyles.None, CultureInfo.InvariantCulture, out var bytes))
-                    throw new InvalidOperationException();
-                var binding = new TargetCreationPermitBinding(permitId, options.OperationId, Pin("AttemptId"),
-                    Pin("RestoreIntentId"), Pin("ArtifactId"), options.AgentId, issued, issued.AddMinutes(5))
-                { CredentialId = options.CredentialId, EndpointMappingId = options.EndpointMappingId };
+                var (binding, bytes) = ReadPermit(permitId, options, configuration);
                 _ = TargetCreationLocalPreflight.ValidateInitial(local, binding);
                 _ = SqlPreparedDatabaseCreationPlan.Create(local.Intent.ReservationId, bytes);
                 if (!Uri.TryCreate(configuration["Agent:ApiOrigin"], UriKind.Absolute, out var origin))

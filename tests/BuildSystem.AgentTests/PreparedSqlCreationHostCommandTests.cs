@@ -6,6 +6,53 @@ namespace BuildSystem.AgentTests;
 
 public sealed class PreparedSqlCreationHostCommandTests
 {
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("nested")]
+    [InlineData("wrong-permit")]
+    [InlineData("padded")]
+    [InlineData("budget")]
+    [InlineData("non-utc")]
+    public void Prepared_permit_accepts_only_six_flat_pins(string mode)
+    {
+        var permit = Guid.NewGuid();
+        var attempt = Guid.NewGuid();
+        const string prefix = "Agent:PreparedSqlPermit:";
+        var values = new Dictionary<string, string?>
+        {
+            [prefix + "PermitId"] = permit.ToString("D"),
+            [prefix + "AttemptId"] = attempt.ToString("D"),
+            [prefix + "RestoreIntentId"] = Guid.NewGuid().ToString("D"),
+            [prefix + "ArtifactId"] = Guid.NewGuid().ToString("D"),
+            [prefix + "IssuedAt"] = "2026-12-14T12:00:00.0000000+00:00",
+            [prefix + "ReservedBytes"] = "33554432"
+        };
+        switch (mode)
+        {
+            case "missing": values.Remove(prefix + "ArtifactId"); break;
+            case "unknown": values[prefix + "Other"] = "unexpected"; break;
+            case "nested": values[prefix + "AttemptId:Override"] = "unexpected"; break;
+            case "wrong-permit": permit = Guid.NewGuid(); break;
+            case "padded": values[prefix + "AttemptId"] = " " + attempt.ToString("D"); break;
+            case "budget": values[prefix + "ReservedBytes"] = "033554432"; break;
+            case "non-utc": values[prefix + "IssuedAt"] = "2026-12-14T15:00:00.0000000+03:00"; break;
+        }
+        var config = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var options = new TargetCreationOneShotHostOptions { OperationId = Guid.NewGuid(), AgentId = Guid.NewGuid() };
+        if (mode != "valid")
+        {
+            Assert.Throws<InvalidOperationException>(() => PreparedSqlCreationHostCommand.ReadPermit(permit, options, config));
+            return;
+        }
+        var (binding, bytes) = PreparedSqlCreationHostCommand.ReadPermit(permit, options, config);
+        Assert.Equal(permit, binding.PermitId);
+        Assert.Equal(attempt, binding.AttemptId);
+        Assert.Equal(TimeSpan.FromMinutes(5), binding.StartBefore - binding.IssuedAt);
+        Assert.Equal(33554432L, bytes);
+    }
+
     [Fact]
     public void Only_exact_prepared_command_and_nonempty_permit_are_accepted()
     {
