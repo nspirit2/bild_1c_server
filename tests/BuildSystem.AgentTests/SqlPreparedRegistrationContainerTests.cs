@@ -63,27 +63,30 @@ public sealed class SqlPreparedRegistrationContainerTests
             FROM sys.database_recovery_status WHERE database_id=DB_ID(N'{name}');
             """;
         await using var mapping = master.CreateCommand();
-        mapping.CommandText = SqlPreparedRegistrationUserBatch.Build(plan);
         await using (var row = await command.ExecuteReaderAsync())
         {
             Assert.True(await row.ReadAsync());
-            mapping.Parameters.Add("@expectedSpid", SqlDbType.Int).Value = Convert.ToInt32(row.GetValue(0));
-            mapping.Parameters.Add("@databaseId", SqlDbType.Int).Value = row.GetInt32(1);
-            mapping.Parameters.Add("@databaseGuid", SqlDbType.UniqueIdentifier).Value = row.GetGuid(2);
-            mapping.Parameters.Add("@familyGuid", SqlDbType.UniqueIdentifier).Value = row.GetGuid(3);
-            mapping.Parameters.Add("@forkGuid", SqlDbType.UniqueIdentifier).Value = row.GetGuid(4);
+            SqlPreparedRegistrationUserBatch.Bind(mapping, plan, Convert.ToInt32(row.GetValue(0)), row.GetInt32(1),
+                new(row.GetGuid(2), row.GetGuid(3), row.GetGuid(4)), marker, login, sid);
             Assert.False(await row.ReadAsync());
         }
-        mapping.Parameters.Add("@registrationLogin", SqlDbType.NVarChar, 128).Value = login;
-        var sidPin = mapping.Parameters.Add("@expectedSid", SqlDbType.VarBinary, 16);
-        var markerPin = mapping.Parameters.Add("@preparationMarker", SqlDbType.UniqueIdentifier);
-        markerPin.Value = marker;
+        var sidPin = mapping.Parameters["@expectedSid"];
+        var markerPin = mapping.Parameters["@preparationMarker"];
         sidPin.Value = Guid.NewGuid().ToByteArray();
         async Task Reject(string reason)
         {
             var ex = await Assert.ThrowsAsync<SqlException>(() => mapping.ExecuteNonQueryAsync());
             Assert.Equal(51000, ex.Number);
             Assert.Contains(reason, ex.Message);
+            Assert.Equal("master", master.Database);
+            await using var verify = master.CreateCommand();
+            verify.CommandText = $"""
+                SELECT CASE WHEN DB_NAME() = N'master' AND @@TRANCOUNT = 0 AND @@SPID = @originalSpid
+                    AND APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session') = N'Exclusive'
+                    THEN 1 ELSE 0 END;
+                """;
+            verify.Parameters.Add("@originalSpid", SqlDbType.Int).Value = mapping.Parameters["@expectedSpid"].Value;
+            Assert.Equal(1, await verify.ExecuteScalarAsync());
         }
         await Reject("identity unavailable");
         sidPin.Value = sid;

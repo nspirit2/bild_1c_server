@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using System.Globalization;
 
 namespace BuildSystem.Agent.Tools;
@@ -6,15 +8,46 @@ namespace BuildSystem.Agent.Tools;
 /// The SID must be pinned before CREATE, not discovered from the login after CREATE.</summary>
 internal static class SqlPreparedRegistrationUserBatch
 {
+    internal static void Bind(DbCommand command, SqlPreparedDatabaseCreationPlan plan, int spid,
+        int databaseId, SqlDatabaseRecoveryIdentity recovery, Guid marker, string login, byte[] sid)
+    {
+        if (command.Parameters.Count != 0 || spid <= 0 || databaseId <= 4 || recovery is null ||
+            recovery.DatabaseGuid == Guid.Empty || recovery.FamilyGuid == Guid.Empty ||
+            recovery.RecoveryForkGuid == Guid.Empty || marker == Guid.Empty ||
+            string.IsNullOrWhiteSpace(login) || login.Length > 128 || sid is not { Length: 16 } || sid.All(b => b == 0))
+            throw new InvalidOperationException("PreparedRegistrationPinsUnavailable");
+        command.CommandType = CommandType.Text;
+        command.CommandText = Build(plan);
+        Add("@expectedSpid", DbType.Int32, spid);
+        Add("@databaseId", DbType.Int32, databaseId);
+        Add("@databaseGuid", DbType.Guid, recovery.DatabaseGuid);
+        Add("@familyGuid", DbType.Guid, recovery.FamilyGuid);
+        Add("@forkGuid", DbType.Guid, recovery.RecoveryForkGuid);
+        Add("@registrationLogin", DbType.String, login, 128);
+        Add("@expectedSid", DbType.Binary, sid.ToArray(), 16);
+        Add("@preparationMarker", DbType.Guid, marker);
+
+        void Add(string name, DbType type, object value, int size = 0)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.DbType = type;
+            if (size != 0) parameter.Size = size;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+        }
+    }
+
     internal static string Build(SqlPreparedDatabaseCreationPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
         var name = plan.DatabaseName;
         return string.Create(CultureInfo.InvariantCulture, $"""
-            IF DB_NAME() <> N'master' OR @@TRANCOUNT <> 0 OR (@@OPTIONS & 2) <> 0
-                OR @expectedSpid IS NULL OR @@SPID <> @expectedSpid
-                OR ISNULL(APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session'),N'NoLock') <> N'Exclusive'
-                THROW 51000, 'Prepared registration session unavailable.', 1;
+            IF DB_NAME() <> N'master' THROW 51000, 'Prepared registration session unavailable.', 11;
+            IF @@TRANCOUNT <> 0 OR (@@OPTIONS & 2) <> 0 THROW 51000, 'Prepared registration session unavailable.', 12;
+            IF @expectedSpid IS NULL OR @@SPID <> @expectedSpid THROW 51000, 'Prepared registration session unavailable.', 13;
+            IF ISNULL(APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{name}',N'Session'),N'NoLock') <> N'Exclusive'
+                THROW 51000, 'Prepared registration session unavailable.', 14;
             {SqlPreparedDatabaseCreationBatch.DemandChainingOff}
             IF @expectedSid IS NULL OR DATALENGTH(@expectedSid) <> 16 OR @registrationLogin IS NULL
                 OR NOT EXISTS (SELECT 1 FROM sys.sql_logins WHERE sid = @expectedSid AND is_disabled = 0
@@ -61,6 +94,7 @@ internal static class SqlPreparedRegistrationUserBatch
             END TRY
             BEGIN CATCH
                 IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+                USE [master];
                 THROW;
             END CATCH;
             USE [master];
