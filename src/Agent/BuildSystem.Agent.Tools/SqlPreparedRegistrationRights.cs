@@ -32,6 +32,10 @@ internal static class SqlPreparedRegistrationRights
           OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CREATE TABLE'), 0) <> 1
           OR ISNULL(HAS_PERMS_BY_NAME(N'dbo', 'SCHEMA', 'ALTER'), 0) <> 1
           THROW 51000, 'Prepared registration rights mismatch.', 22;
+        IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE'), 0) <> 1
+          OR EXISTS (SELECT 1 FROM sys.databases d WHERE d.database_id > 4 AND d.database_id <> @databaseId
+              AND (d.state <> 0 OR d.user_access <> 0 OR ISNULL(HAS_DBACCESS(d.name), 1) <> 0))
+          THROW 51000, 'Prepared registration database isolation not verified.', 23;
         SELECT CONVERT(int, 1);
         """;
 

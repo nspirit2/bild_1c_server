@@ -40,5 +40,10 @@ IF ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 1) <> 0
               AND NOT (class = 100 AND permission_name = N'CONNECT SQL' AND state = 'G'))
     THROW 51000, 'Excessive or unverifiable server rights.', 1;
 
+IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE'), 0) <> 1
+   OR EXISTS (SELECT 1 FROM sys.databases d WHERE d.database_id > 4 AND d.database_id <> DB_ID()
+              AND (d.state <> 0 OR d.user_access <> 0 OR ISNULL(HAS_DBACCESS(d.name), 1) <> 0))
+    THROW 51000, 'Other database access or incomplete visibility.', 23;
+
 -- A point-in-time diagnostic, not proof of isolation, external quotas or readiness.
 SELECT N'DirectDbOwnerObserved' AS Diagnostic;

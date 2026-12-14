@@ -220,6 +220,16 @@ public sealed class SqlPreparedRegistrationContainerTests
         var after = await Observe(created);
         Assert.NotEqual(mapped.ReadId, after.ReadId);
         await AssertSiblingIntact();
+        // Negative fixture only: simulate a reused SQL login after the isolation assertions.
+        command.CommandText = $"USE [{sibling}]; CREATE USER [fixture_reused] FOR LOGIN [{login}]; USE [master];";
+        await command.ExecuteNonQueryAsync();
+        var reused = await Assert.ThrowsAsync<SqlException>(() => Check(pinnedSid));
+        Assert.Equal(51000, reused.Number);
+        Assert.Equal(23, reused.State);
+        command.CommandText = $"USE [{sibling}]; DROP USER [fixture_reused]; USE [master];";
+        await command.ExecuteNonQueryAsync();
+        await AssertSiblingIntact();
+        await Check(pinnedSid);
         command.CommandText = $"USE [{name}]; ALTER ROLE [db_owner] DROP MEMBER [bs_rac_user]; USE [master];";
         await command.ExecuteNonQueryAsync();
         var missingRole = await Assert.ThrowsAsync<SqlException>(() => Check(pinnedSid));
