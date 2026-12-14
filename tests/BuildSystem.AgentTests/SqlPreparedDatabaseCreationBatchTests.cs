@@ -7,7 +7,7 @@ namespace BuildSystem.AgentTests;
 public sealed class SqlPreparedDatabaseCreationBatchTests
 {
     [Fact]
-    public void Batch_checks_context_and_absence_and_uses_only_bounded_creation()
+    public void Batch_checks_context_and_absence_and_leaves_file_maxima_to_sql_server()
     {
         var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.Parse("89abcdef-0123-4567-89ab-cdef12345678"), 1024L * 1024 * 1024);
         var sql = SqlPreparedDatabaseCreationBatch.Build(plan);
@@ -18,8 +18,9 @@ public sealed class SqlPreparedDatabaseCreationBatchTests
         Assert.Contains("InstanceDefaultLogPath", sql);
         Assert.Contains("REPLACE(@dataFile, N'''', N'''''')", sql);
         Assert.Contains("REPLACE(@logFile, N'''', N'''''')", sql);
-        Assert.Contains("SIZE = 8MB, MAXSIZE = 768MB, FILEGROWTH = 8MB", sql);
-        Assert.Contains("SIZE = 8MB, MAXSIZE = 256MB, FILEGROWTH = 8MB", sql);
+        Assert.Equal(2, sql.Split("SIZE = 8MB, FILEGROWTH = 8MB", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("MAXSIZE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("max_size", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("DROP DATABASE", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ALTER DATABASE", sql, StringComparison.OrdinalIgnoreCase);
     }

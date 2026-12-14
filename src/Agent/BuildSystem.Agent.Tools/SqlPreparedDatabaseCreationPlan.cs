@@ -11,43 +11,41 @@ public sealed class SqlPreparedDatabaseCreationPlan
     public Guid ReservationId { get; }
     public string DatabaseName => $"bs_test_{ReservationId:N}";
     public long ReservedBytes { get; }
-    public long DataMaxMiB { get; }
-    public long LogMaxMiB { get; }
     public int InitialSizeMiB => InitialMiB;
     public int FileGrowthMiB => GrowthMiB;
 
-    private SqlPreparedDatabaseCreationPlan(Guid reservationId, long reservedBytes, long totalMiB)
+    private SqlPreparedDatabaseCreationPlan(Guid reservationId, long reservedBytes)
     {
         ReservationId = reservationId;
         ReservedBytes = reservedBytes;
-        LogMaxMiB = Math.Max(InitialMiB, totalMiB / 4);
-        DataMaxMiB = totalMiB - LogMaxMiB;
     }
 
     public static SqlPreparedDatabaseCreationPlan Create(Guid reservationId, long reservedBytes)
     {
         if (reservationId == Guid.Empty) throw new ArgumentException("Invalid reservation.", nameof(reservationId));
         var totalMiB = reservedBytes / MiB;
-        // Both files must fit their initial size. Keep file limits below SQL's 2 TiB log limit.
+        // Match the API reservation range; this accounting value is not a SQL file cap.
         if (totalMiB < 2 * InitialMiB || totalMiB > 2L * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(reservedBytes), "Unsupported prepared database storage budget.");
-        return new(reservationId, reservedBytes, totalMiB);
+        return new(reservationId, reservedBytes);
     }
 
     /// <summary>Strict comparison with the planned two-file layout; not a continuity or identity check.</summary>
     public bool MatchesFileLayout(IReadOnlyCollection<SqlPreparedDatabaseFile> files)
     {
         ArgumentNullException.ThrowIfNull(files);
-        if (files.Count != 2 || !SqlPreparedDatabaseFileBudget.IsWithinReservation(files, ReservedBytes))
-            return false;
+        if (files.Count != 2) return false;
+        var data = false;
+        var log = false;
         foreach (var file in files)
         {
-            var maxMiB = file.Type == 0 ? DataMaxMiB : LogMaxMiB;
-            if (file.MaxSizePages != maxMiB * PagesPerMiB || file.SizePages < InitialMiB * PagesPerMiB ||
-                file.Growth != GrowthMiB * PagesPerMiB)
-                return false;
+            if (file.State != 0 || file.IsPercentGrowth || file.SizePages < InitialMiB * PagesPerMiB ||
+                file.Growth != GrowthMiB * PagesPerMiB) return false;
+            if (file.FileId == 1 && file.Type == 0) data = true;
+            else if (file.FileId == 2 && file.Type == 1) log = true;
+            else return false;
         }
-        return true;
+        return data && log;
     }
 
     public override string ToString() => "SqlPreparedDatabaseCreationPlan [not executable]";

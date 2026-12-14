@@ -19,7 +19,10 @@ public sealed class SqlPreparedDatabaseContinuityTests
     {
         Assert.True(SqlPreparedDatabaseContinuity.Matches(Binding, Plan, Created, Observed, Files));
         Assert.False(SqlPreparedDatabaseContinuity.Matches(Binding, Plan, Created, Created, Files));
-        Assert.False(SqlPreparedDatabaseContinuity.Matches(Binding, Plan, Created, Observed, [Files[0], Files[1] with { MaxSizePages = -1 }]));
+        Assert.True(SqlPreparedDatabaseContinuity.Matches(Binding, Plan, Created, Observed,
+            [Files[0] with { SizePages = 4096, MaxSizePages = 0 }, Files[1] with { MaxSizePages = -1 }]));
+        Assert.False(SqlPreparedDatabaseContinuity.Matches(Binding, Plan, Created, Observed,
+            [Files[0], Files[1] with { Growth = 2048 }]));
     }
 
     [Fact]

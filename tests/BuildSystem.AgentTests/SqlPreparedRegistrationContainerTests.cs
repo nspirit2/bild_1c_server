@@ -123,10 +123,10 @@ public sealed class SqlPreparedRegistrationContainerTests
         forkPin.Value = Guid.NewGuid();
         await Reject("target mismatch");
         forkPin.Value = originalFork;
-        mapping.CommandText = SqlPreparedRegistrationUserBatch.Build(
-            SqlPreparedDatabaseCreationPlan.Create(plan.ReservationId, 64L * 1024 * 1024));
-        await Reject("file mismatch");
-        mapping.CommandText = SqlPreparedRegistrationUserBatch.Build(plan);
+        // The unmodified SQL Server defaults must pass both independent readback and mapping.
+        Assert.DoesNotContain("MAXSIZE", create.CommandText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("max_size", mapping.CommandText, StringComparison.OrdinalIgnoreCase);
+        await Observe(created);
         try { await mapping.ExecuteNonQueryAsync(); }
         catch (SqlException error)
         {

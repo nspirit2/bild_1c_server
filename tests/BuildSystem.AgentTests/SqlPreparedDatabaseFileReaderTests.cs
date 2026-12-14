@@ -19,13 +19,17 @@ public sealed class SqlPreparedDatabaseFileReaderTests
         return table;
     }
 
-    [Fact]
-    public async Task Reads_exact_catalog_and_preserves_a_read_only_snapshot()
+    [Theory]
+    [InlineData(-1L, 0L)]
+    [InlineData(1023L, 4096L)]
+    public async Task Preserves_raw_max_size_in_a_read_only_snapshot(long dataMax, long logMax)
     {
         using var table = Inventory();
+        table.Rows[0][4] = dataMax;
+        table.Rows[1][4] = logMax;
         using var reader = table.CreateDataReader();
         var result = await SqlPreparedDatabaseFileReader.ReadAsync(reader, Plan, default);
-        Assert.Equal(new SqlPreparedDatabaseFile[] { new(1, 0, 0, 1024, 1024, 1024, false), new(2, 1, 0, 1024, 1024, 1024, false) }, result);
+        Assert.Equal(new SqlPreparedDatabaseFile[] { new(1, 0, 0, 1024, dataMax, 1024, false), new(2, 1, 0, 1024, logMax, 1024, false) }, result);
         Assert.True(Assert.IsAssignableFrom<IList<SqlPreparedDatabaseFile>>(result).IsReadOnly);
     }
 
@@ -36,8 +40,8 @@ public sealed class SqlPreparedDatabaseFileReaderTests
     [InlineData("wrong-type")]
     [InlineData("extra-column")]
     [InlineData("null")]
-    [InlineData("unbounded")]
-    public async Task Rejects_incomplete_ambiguous_or_unbounded_catalog(string fault)
+    [InlineData("invalid-growth")]
+    public async Task Rejects_incomplete_ambiguous_or_malformed_catalog(string fault)
     {
         using var table = Inventory(fault == "wrong-type" ? typeof(int) : null);
         using var extra = Inventory();
@@ -47,7 +51,7 @@ public sealed class SqlPreparedDatabaseFileReaderTests
             case "extra-row": table.Rows.Add(3, 0, 0, 1024L, 1024L, 1024L, false); break;
             case "extra-column": table.Columns.Add("unexpected"); break;
             case "null": table.Rows[1][4] = DBNull.Value; break;
-            case "unbounded": table.Rows[1][4] = -1L; break;
+            case "invalid-growth": table.Rows[1][5] = 0L; break;
         }
         using var reader = new DataTableReader(fault == "extra-result" ? [table, extra] : [table]);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SqlPreparedDatabaseFileReader.ReadAsync(reader, Plan, default));

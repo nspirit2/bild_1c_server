@@ -30,7 +30,7 @@ public sealed class SqlPreparedRegistrationUserBatchTests
     }
 
     [Fact]
-    public void Mapping_requires_session_identity_marker_and_budget_before_adding_db_owner()
+    public void Mapping_requires_session_identity_marker_and_file_layout_before_adding_db_owner()
     {
         var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
         var sql = SqlPreparedRegistrationUserBatch.Build(plan);
@@ -43,8 +43,8 @@ public sealed class SqlPreparedRegistrationUserBatchTests
             "TRY_CONVERT(uniqueidentifier,value) = @preparationMarker",
             "d.owner_sid <> @expectedSid",
             "r.recovery_fork_guid = @forkGuid",
-            "file_id = 1 AND type = 0 AND max_size = 3072",
-            "file_id = 2 AND type = 1 AND max_size = 1024",
+            "file_id = 1 AND type = 0",
+            "file_id = 2 AND type = 1",
             "name = N'bs_rac_user' OR sid = @expectedSid",
             "CREATE USER [bs_rac_user] FOR LOGIN ",
             "QUOTENAME(@registrationLogin)",
@@ -63,7 +63,7 @@ public sealed class SqlPreparedRegistrationUserBatchTests
             Assert.True(next >= 0, $"Missing or out-of-order fragment: {fragment}");
             offset = next + fragment.Length;
         }
-        foreach (var prohibited in new[] { "ALTER DATABASE", "CREATE LOGIN", "ALTER LOGIN", "ALTER SERVER ROLE", "CREATE SCHEMA", "[bs_rac]", "GRANT " })
+        foreach (var prohibited in new[] { "ALTER DATABASE", "CREATE LOGIN", "ALTER LOGIN", "ALTER SERVER ROLE", "CREATE SCHEMA", "[bs_rac]", "GRANT ", "max_size", "MAXSIZE" })
             Assert.DoesNotContain(prohibited, sql, StringComparison.OrdinalIgnoreCase);
     }
 }

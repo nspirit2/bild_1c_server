@@ -73,9 +73,8 @@ internal static class SqlPreparedRegistrationUserBatch
                     THROW 51000, 'Prepared registration target mismatch.', 1;
                 IF (SELECT COUNT(*) FROM sys.database_files) <> 2
                     OR (SELECT COUNT(*) FROM sys.database_files WHERE state = 0 AND is_percent_growth = 0
-                        AND size BETWEEN {plan.InitialSizeMiB * 128} AND max_size AND growth = {plan.FileGrowthMiB * 128}
-                        AND ((file_id = 1 AND type = 0 AND max_size = {plan.DataMaxMiB * 128})
-                          OR (file_id = 2 AND type = 1 AND max_size = {plan.LogMaxMiB * 128}))) <> 2
+                        AND size >= {plan.InitialSizeMiB * 128} AND growth = {plan.FileGrowthMiB * 128}
+                        AND ((file_id = 1 AND type = 0) OR (file_id = 2 AND type = 1))) <> 2
                     THROW 51000, 'Prepared registration file mismatch.', 1;
                 IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'bs_rac_user' OR sid = @expectedSid)
                     THROW 51000, 'Prepared registration already mapped.', 1;

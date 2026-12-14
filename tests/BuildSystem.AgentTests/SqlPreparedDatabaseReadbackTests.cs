@@ -37,8 +37,8 @@ public sealed class SqlPreparedDatabaseReadbackTests
     private static DataTable Files()
     {
         var result = Table(typeof(int), typeof(int), typeof(int), typeof(long), typeof(long), typeof(long), typeof(bool));
-        result.Rows.Add(1, 0, 0, 1024L, 1024L, 1024L, false);
-        result.Rows.Add(2, 1, 0, 1024L, 1024L, 1024L, false);
+        result.Rows.Add(1, 0, 0, 4096L, -1L, 1024L, false);
+        result.Rows.Add(2, 1, 0, 1024L, 0L, 1024L, false);
         return result;
     }
 
@@ -55,7 +55,7 @@ public sealed class SqlPreparedDatabaseReadbackTests
         Assert.Equal(Marker, result.Evidence.PreparationMarker);
         Assert.Equal(new SqlDatabaseObservedIdentity(Plan.DatabaseName, 7, Created, "ONLINE"), result.Evidence.Database);
         Assert.Equal(Recovery, result.Evidence.Recovery);
-        Assert.Equal(new SqlPreparedDatabaseFile[] { new(1, 0, 0, 1024, 1024, 1024, false), new(2, 1, 0, 1024, 1024, 1024, false) }, result.Files);
+        Assert.Equal(new SqlPreparedDatabaseFile[] { new(1, 0, 0, 4096, -1, 1024, false), new(2, 1, 0, 1024, 0, 1024, false) }, result.Files);
     }
 
     [Theory]

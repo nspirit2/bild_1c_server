@@ -74,9 +74,9 @@ internal static class SqlPreparedDatabaseCreationBatch
                     CASE WHEN RIGHT(@log, 1) = N'\' THEN N'' ELSE N'\' END + N'{name}_log.ldf';
             DECLARE @ddl nvarchar(max) = N'CREATE DATABASE [{name}]
                 ON PRIMARY (NAME = N''{name}'', FILENAME = N''' + REPLACE(@dataFile, N'''', N'''''') +
-                N''', SIZE = {plan.InitialSizeMiB}MB, MAXSIZE = {plan.DataMaxMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
+                N''', SIZE = {plan.InitialSizeMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
                 LOG ON (NAME = N''{name}_log'', FILENAME = N''' + REPLACE(@logFile, N'''', N'''''') +
-                N''', SIZE = {plan.InitialSizeMiB}MB, MAXSIZE = {plan.LogMaxMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
+                N''', SIZE = {plan.InitialSizeMiB}MB, FILEGROWTH = {plan.FileGrowthMiB}MB)
                 COLLATE Cyrillic_General_CI_AS;';
             BEGIN TRY
                 DECLARE @createResult int;

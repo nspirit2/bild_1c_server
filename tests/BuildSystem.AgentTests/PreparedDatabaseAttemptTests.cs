@@ -96,7 +96,7 @@ public sealed class PreparedDatabaseAttemptTests
     [InlineData("hold")]
     [InlineData("created-marker")]
     [InlineData("observed-marker")]
-    [InlineData("file-budget")]
+    [InlineData("file-growth")]
     public async Task Mismatched_target_or_evidence_fails_closed(string mismatch)
     {
         var attempt = new Attempt { Mismatch = mismatch };
@@ -107,9 +107,9 @@ public sealed class PreparedDatabaseAttemptTests
     }
 
     [Fact]
-    public async Task Rac_ack_is_not_reported_if_file_caps_drift_after_registration()
+    public async Task Rac_ack_is_not_reported_if_file_growth_drifts_after_registration()
     {
-        var attempt = new Attempt { Mismatch = "post-registration-budget" };
+        var attempt = new Attempt { Mismatch = "post-registration-growth" };
         Assert.Null(await attempt.RunAsync());
         Assert.Equal(1, attempt.CreateCalls);
         Assert.Equal(1, attempt.RegisterCalls);
@@ -236,8 +236,9 @@ public sealed class PreparedDatabaseAttemptTests
             ObservedReadId = readId;
             var created = CreatedEvidence ?? throw new InvalidOperationException("Create not observed.");
             var evidence = created with { ReadId = readId, PreparationMarker = Mismatch == "observed-marker" ? Guid.NewGuid() : created.PreparationMarker };
+            var growthMismatch = Mismatch == "file-growth" || (Mismatch == "post-registration-growth" && RegisterCalls != 0);
             IReadOnlyCollection<SqlPreparedDatabaseFile> files =
-                [new(1, 0, 0, 1024, 1024, 1024, false), new(2, 1, 0, 1024, (Mismatch == "file-budget" || (Mismatch == "post-registration-budget" && RegisterCalls != 0)) ? -1 : 1024, 1024, false)];
+                [new(1, 0, 0, 1024, -1, 1024, false), new(2, 1, 0, 1024, 268435456, growthMismatch ? 512 : 1024, false)];
             return Task.FromResult((evidence, files));
         }
 
