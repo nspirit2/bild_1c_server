@@ -4,7 +4,28 @@
 
 ## Проверка опубликованной команды без доступа к стенду
 
-Публикация Release на SDK `10.0.405` проверена на Linux с очищенным окружением и `Agent__PreparedSqlCreation__Enabled=false`. Запуск `run-prepared-sql-creation-once` с синтетическим UUID вернул `PreparedSqlCreationDisabled`, код `3`, `executable=false`, `ready=false`, `scheduledJobsMustRemainBlocked=true`, `retryAllowed=false`. Это проверка маршрутизации опубликованного артефакта и выключенного режима, не проверка DPAPI, Windows-службы, SQL/RAC или допуска.
+Release `189ea16` (SDK `10.0.405`) проверен на Linux в очищенном окружении с синтетическими UUID. Для пар `Agent__PreparedSqlCreation__Enabled` / `Agent__PreparedSqlMappingEnabled` проверены `false/false`, `false/true`, `true/false`, `true/отсутствует`. Во всех четырёх случаях код `3`, `PreparedSqlCreationDisabled`, `executable=false`, `ready=false`, `scheduledJobsMustRemainBlocked=true`, `retryAllowed=false`. Это не проверка DPAPI, Windows-службы или совместимости с 1С.
+
+Для проверки маршрутизации использовать отдельную консоль в чистом каталоге публикации без рабочих настроек, токенов, реальных разрешений и доступа к SQL/RAS. Не менять окружение службы. Пример PowerShell (оба флага выключены):
+
+```powershell
+$env:Agent__PreparedSqlCreation__Enabled = 'false'
+$env:Agent__PreparedSqlMappingEnabled = 'false'
+$probeId = [guid]::NewGuid().ToString('D')
+& dotnet .\BuildSystem.Agent.dll run-prepared-sql-creation-once $probeId
+if ($LASTEXITCODE -ne 3) { throw 'Unexpected disabled-mode result' }
+```
+
+### Интерпретация результатов one-shot
+
+| Код | Статус | Действие владельца |
+|---|---|---|
+| `3` | `PreparedSqlCreationDisabled` | Команда остановлена до журнала. Не включать флаги автоматически. |
+| `0` | `PreparedSqlRegistrationAcknowledged` | Получен ACK, не Ready. Выключить флаги и независимо сверить SQL, RAC, запрет заданий и журнал. |
+| `5` | `PreparedSqlCreationUnavailable` или ошибка вывода | Не считать, что изменений нет. Возможен частичный результат. Остановиться и сверить состояние. |
+| `130` | `PreparedSqlCreationCancelled` | Отмена не означает откат. Действовать как при неопределённом результате. |
+
+При обрыве, неизвестном коде или отсутствии корректного JSON также не повторять запуск. Не передавать владельцу в отчёте строки подключения, пароли, аргументы процесса RAC или сырые исключения.
 
 ## Текущий MSSQLSERVER: запуск пока не разрешён
 
