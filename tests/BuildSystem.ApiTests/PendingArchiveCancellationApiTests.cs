@@ -36,13 +36,14 @@ public sealed class PendingArchiveCancellationApiTests
         }
     }
 
-    private sealed class Factory(string? enabled = "true", bool agentDefault = false) : ApiFactory
+    private sealed class Factory(string? enabled = "true", bool agentDefault = false, bool observationClosure = false) : ApiFactory
     {
         public Stub Port { get; } = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder);
             if (enabled is not null) builder.UseSetting("PendingArchiveCancellation:Enabled", enabled);
+            if (observationClosure) builder.UseSetting("ObservationClosure:Enabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<IPendingArchiveCancellations>();
@@ -90,6 +91,32 @@ public sealed class PendingArchiveCancellationApiTests
         await Csrf(client);
         using var disabled = await client.PostAsJsonAsync(route, body);
         await Error(disabled, HttpStatusCode.Conflict, "ObservationClosureDisabled");
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"expectedRestoreIntentId\":\"11111111-1111-1111-1111-111111111111\",\"evidenceReceiptId\":\"00000000-0000-0000-0000-000000000000\"}")]
+    [InlineData("{\"expectedRestoreIntentId\":\"11111111-1111-1111-1111-111111111111\",\"evidenceReceiptId\":\"22222222-2222-2222-2222-222222222222\",\"evidenceReceiptId\":\"22222222-2222-2222-2222-222222222222\"}")]
+    [InlineData("{\"expectedRestoreIntentId\":\"11111111-1111-1111-1111-111111111111\",\"evidenceReceiptId\":\"22222222-2222-2222-2222-222222222222\",\"extra\":true}")]
+    public async Task Enabled_observation_closure_rejects_invalid_pins_before_sql(string json)
+    {
+        using var factory = new Factory(observationClosure: true);
+        using var client = factory.Client();
+        await Csrf(client);
+        using var payload = new StringContent(json, Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync($"/api/test-environments/{Guid.NewGuid():D}/observation-closures", payload);
+        await Error(response, HttpStatusCode.BadRequest, "InvalidObservationClosure");
+    }
+
+    [Fact]
+    public async Task Enabled_observation_closure_rejects_oversized_body_before_sql()
+    {
+        using var factory = new Factory(observationClosure: true);
+        using var client = factory.Client();
+        await Csrf(client);
+        using var payload = new StringContent(new string(' ', 1025), Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync($"/api/test-environments/{Guid.NewGuid():D}/observation-closures", payload);
+        await Error(response, HttpStatusCode.RequestEntityTooLarge, "ObservationClosureBodyTooLarge");
     }
 
     private static string Route(Guid id) => $"/api/test-environments/{id:D}/pending-archive-cancellations";
