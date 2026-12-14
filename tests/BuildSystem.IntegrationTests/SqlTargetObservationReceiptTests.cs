@@ -109,6 +109,14 @@ public sealed class SqlTargetObservationReceiptTests
         Assert.Equal(first with { NewlyRecorded = false }, replay);
         Assert.Equal(replay, await Close());
         Assert.Single(await db.ObservationClosures.AsNoTracking().ToListAsync(Ct));
+        // Bypass EF's change tracker to verify the SQL trigger protects the retained receipt as well.
+        var rewrite = await Assert.ThrowsAsync<SqlException>(() => db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE dbo.ObservationClosures SET ClosedAt=DATEADD(second,1,ClosedAt) WHERE EnvironmentId={seed.Order.EnvironmentId}", Ct));
+        Assert.Equal(51000, rewrite.Number);
+        var erase = await Assert.ThrowsAsync<SqlException>(() => db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM dbo.ObservationClosures WHERE EnvironmentId={seed.Order.EnvironmentId}", Ct));
+        Assert.Equal(51000, erase.Number);
+        Assert.Equal(replay, await Close());
         var retained = await db.EnvironmentReservations.AsNoTracking().SingleAsync(Ct);
         Assert.Equal("Held", retained.State);
         Assert.Equal(10, retained.StagingBytes);
