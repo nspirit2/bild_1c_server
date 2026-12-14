@@ -108,7 +108,9 @@ jobs:
                   name = result.get('testName', '').split('(')[0]
                   stack = result.findtext('t:Output/t:ErrorInfo/t:StackTrace', '', ns)
                   locations = re.findall(r' in ([^\r\n]+\.cs):line (\d+)', stack)
-                  print(f'::error::Failed SQL case: {name}; locations: {locations}')
+                  details = result.findtext('t:Output/t:ErrorInfo/t:Message', '', ns)
+                  codes = re.findall(r'MappingSqlFailure:[0-9]{1,6}:[0-9]{1,6}:[0-9]{1,3}', details)
+                  print(f'::error::Failed SQL case: {name}; locations: {locations}; codes: {codes}')
       - name: Verify SQL tests executed without skips
         shell: python
         run: |

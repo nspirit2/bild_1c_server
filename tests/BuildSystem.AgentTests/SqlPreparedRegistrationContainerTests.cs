@@ -90,7 +90,12 @@ public sealed class SqlPreparedRegistrationContainerTests
         markerPin.Value = Guid.NewGuid();
         await Reject("target mismatch");
         markerPin.Value = marker;
-        await mapping.ExecuteNonQueryAsync();
+        try { await mapping.ExecuteNonQueryAsync(); }
+        catch (SqlException error)
+        {
+            // Do not publish provider text, the connection string or generated credentials.
+            throw new InvalidOperationException($"MappingSqlFailure:{error.Number}:{error.LineNumber}:{error.State}");
+        }
         await Reject("already mapped");
         cs.InitialCatalog = name;
         cs.UserID = login;
