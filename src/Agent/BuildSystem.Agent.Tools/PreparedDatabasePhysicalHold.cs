@@ -14,6 +14,7 @@ internal sealed class PreparedDatabasePhysicalHold(
     ProcessLaunchDeadline deadline,
     string registrationLogin, string expectedMachine, string expectedInstance, int readTimeoutSeconds,
     Func<CancellationToken, Task<DbConnection>> openTargetReader,
+    Func<CancellationToken, Task<DbConnection>> openRegistrationReader,
     Func<CancellationToken, Task> demandCurrentClaim,
     Func<CancellationToken, Task> demandPairedAbsence,
     Func<CancellationToken, Task> demandRacAbsence,
@@ -21,6 +22,8 @@ internal sealed class PreparedDatabasePhysicalHold(
 {
     private int dispatched;
     private int registered;
+    private byte[]? expectedSid;
+    private int databaseId;
     private int closed;
     public SqlPreparedDatabaseBinding Binding => binding;
 
@@ -48,12 +51,13 @@ internal sealed class PreparedDatabasePhysicalHold(
         if (!ReferenceEquals(plan, requested) || !ReferenceEquals(deadline, launchDeadline) ||
             Interlocked.Exchange(ref dispatched, 1) != 0) throw Rejected();
         await DemandCurrentAsync(ct).ConfigureAwait(false);
-        await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, registrationLogin, deadline, ct).ConfigureAwait(false);
+        expectedSid = await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, registrationLogin, deadline, ct).ConfigureAwait(false);
         var result = await ObserveAsync(Guid.NewGuid(), ct).ConfigureAwait(false);
         if (result.Evidence.PreparationMarker != marker || !plan.MatchesFileLayout(result.Files)) throw Rejected();
         await DemandCurrentAsync(ct).ConfigureAwait(false);
         await lease.MapPreparedUserOnceAsync(result.Evidence, deadline, ct).ConfigureAwait(false);
         await DemandCurrentAsync(ct).ConfigureAwait(false);
+        databaseId = result.Evidence.Database.DatabaseId;
         Volatile.Write(ref dispatched, 2);
         return result.Evidence;
     }
@@ -78,10 +82,21 @@ internal sealed class PreparedDatabasePhysicalHold(
             recipe.Scope != binding.Scope || recipe.CreatesDatabase ||
             Interlocked.Exchange(ref registered, 1) != 0) throw Rejected();
         await DemandCurrentAsync(ct).ConfigureAwait(false);
+        await DemandRightsAsync(ct).ConfigureAwait(false);
         var result = await rac.RegisterPreparedAsync(recipe, deadline, ct).ConfigureAwait(false);
         await DemandCurrentAsync(ct).ConfigureAwait(false);
+        await DemandRightsAsync(ct).ConfigureAwait(false);
         return result.Kind == RacInfobaseCreationOutcomeKind.AcknowledgementObserved && result.Scope == binding.Scope &&
             result.ReportedInfobaseId is { } id && id != Guid.Empty ? id : throw Rejected();
+    }
+
+    private async Task DemandRightsAsync(CancellationToken ct)
+    {
+        var sid = expectedSid ?? throw Rejected();
+        await using (var connection = await openRegistrationReader(ct).ConfigureAwait(false))
+            await SqlPreparedRegistrationRights.DemandAsync(connection, plan.DatabaseName, databaseId,
+                registrationLogin, sid, readTimeoutSeconds, ct).ConfigureAwait(false);
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()

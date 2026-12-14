@@ -81,10 +81,23 @@ internal sealed class PreparedSqlTrustedObservers
             observed.Entries.Any(entry => string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase))) throw Unavailable();
     }
 
-    internal async Task<DbConnection> OpenTargetReaderAsync(CancellationToken ct)
+    internal Task<DbConnection> OpenTargetReaderAsync(CancellationToken ct) => OpenAsync(targetConnectionString, ct);
+
+    internal Task<DbConnection> OpenRegistrationReaderAsync(RacInfobaseCreationCredentials credentials, CancellationToken ct)
+    {
+        // Same trusted endpoint, TLS and target catalog; never reuse an administrator's connection.
+        var builder = new SqlConnectionStringBuilder(targetConnectionString)
+        {
+            IntegratedSecurity = false, UserID = credentials.SqlUser, Password = credentials.SqlPassword,
+            Pooling = false, ConnectRetryCount = 0, PersistSecurityInfo = false, Enlist = false
+        };
+        return OpenAsync(builder.ConnectionString, ct);
+    }
+
+    private static async Task<DbConnection> OpenAsync(string connectionString, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var connection = new SqlConnection(targetConnectionString);
+        var connection = new SqlConnection(connectionString);
         try
         {
             await connection.OpenAsync(ct).ConfigureAwait(false);
