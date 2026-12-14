@@ -30,7 +30,8 @@ internal static class SqlPreparedRegistrationUserBatch
                         AND DATALENGTH(name) = DATALENGTH(N'{SqlPreparedDatabaseReadback.MarkerPropertyName}')
                         AND SQL_VARIANT_PROPERTY(value,'BaseType') = N'uniqueidentifier'
                         AND TRY_CONVERT(uniqueidentifier,value) = @preparationMarker)
-                    OR NOT EXISTS (SELECT 1 FROM sys.databases d JOIN sys.database_recovery_status r ON d.database_id = r.database_id
+                    THROW 51000, 'Prepared registration target mismatch: marker.', 2;
+                IF NOT EXISTS (SELECT 1 FROM sys.databases d JOIN sys.database_recovery_status r ON d.database_id = r.database_id
                         WHERE d.database_id = DB_ID() AND d.database_id = @databaseId AND d.database_id > 4
                         AND d.name COLLATE Latin1_General_100_BIN2 = N'{name}' AND d.owner_sid <> @expectedSid
                         AND d.state = 0 AND d.is_read_only = 0 AND d.is_trustworthy_on = 0 AND d.is_db_chaining_on = 0

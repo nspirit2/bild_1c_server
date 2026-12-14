@@ -88,8 +88,17 @@ public sealed class SqlPreparedRegistrationContainerTests
         await Reject("identity unavailable");
         sidPin.Value = sid;
         markerPin.Value = Guid.NewGuid();
-        await Reject("target mismatch");
+        await Reject("target mismatch: marker");
         markerPin.Value = marker;
+        var forkPin = mapping.Parameters["@forkGuid"];
+        var originalFork = forkPin.Value;
+        forkPin.Value = Guid.NewGuid();
+        await Reject("target mismatch");
+        forkPin.Value = originalFork;
+        mapping.CommandText = SqlPreparedRegistrationUserBatch.Build(
+            SqlPreparedDatabaseCreationPlan.Create(plan.ReservationId, 64L * 1024 * 1024));
+        await Reject("file mismatch");
+        mapping.CommandText = SqlPreparedRegistrationUserBatch.Build(plan);
         try { await mapping.ExecuteNonQueryAsync(); }
         catch (SqlException error)
         {
