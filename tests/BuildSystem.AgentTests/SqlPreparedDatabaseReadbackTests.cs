@@ -26,9 +26,11 @@ public sealed class SqlPreparedDatabaseReadbackTests
     private static DataTable Header(bool textMarker = false)
     {
         var result = Table(typeof(string), typeof(string), typeof(string), typeof(int), typeof(DateTime),
-            typeof(string), typeof(Guid), typeof(Guid), typeof(Guid), textMarker ? typeof(string) : typeof(Guid));
+            typeof(string), typeof(Guid), typeof(Guid), typeof(Guid), textMarker ? typeof(string) : typeof(Guid),
+            typeof(string), typeof(bool), typeof(bool), typeof(bool), typeof(int));
         result.Rows.Add(Machine, Instance, Plan.DatabaseName, 7, Created, "ONLINE", Recovery.DatabaseGuid,
-            Recovery.FamilyGuid, Recovery.RecoveryForkGuid, textMarker ? (object)Marker.ToString("D") : Marker);
+            Recovery.FamilyGuid, Recovery.RecoveryForkGuid, textMarker ? (object)Marker.ToString("D") : Marker,
+            "Cyrillic_General_CI_AS", false, false, false, DBNull.Value);
         return result;
     }
 
@@ -63,6 +65,12 @@ public sealed class SqlPreparedDatabaseReadbackTests
     [InlineData("wrong-instance")]
     [InlineData("wrong-name")]
     [InlineData("offline")]
+    [InlineData("wrong-collation")]
+    [InlineData("read-only")]
+    [InlineData("trustworthy")]
+    [InlineData("chaining")]
+    [InlineData("unknown-chaining")]
+    [InlineData("snapshot")]
     [InlineData("empty-guid")]
     [InlineData("empty-header")]
     [InlineData("extra-header-row")]
@@ -85,6 +93,12 @@ public sealed class SqlPreparedDatabaseReadbackTests
             case "wrong-instance": header.Rows[0][1] = "OTHER"; break;
             case "wrong-name": header.Rows[0][2] = Plan.DatabaseName.ToUpperInvariant(); break;
             case "offline": header.Rows[0][5] = "OFFLINE"; break;
+            case "wrong-collation": header.Rows[0][10] = "Latin1_General_CI_AS"; break;
+            case "read-only": header.Rows[0][11] = true; break;
+            case "trustworthy": header.Rows[0][12] = true; break;
+            case "chaining": header.Rows[0][13] = true; break;
+            case "unknown-chaining": header.Rows[0][13] = DBNull.Value; break;
+            case "snapshot": header.Rows[0][14] = 8; break;
             case "empty-guid": header.Rows[0][8] = Guid.Empty; break;
             case "empty-header": header.Rows.Clear(); break;
             case "extra-header-row": header.Rows.Add(header.Rows[0].ItemArray); break;

@@ -13,7 +13,8 @@ internal static class SqlPreparedDatabaseReadback
                COALESCE(CONVERT(nvarchar(128),SERVERPROPERTY('InstanceName')),N'MSSQLSERVER'),
                d.name,d.database_id,d.create_date,d.state_desc,r.database_guid,r.family_guid,r.recovery_fork_guid,
                TRY_CONVERT(uniqueidentifier,CONVERT(nvarchar(36),
-                   CASE WHEN SQL_VARIANT_PROPERTY(p.value,'BaseType') = N'uniqueidentifier' THEN p.value END))
+                   CASE WHEN SQL_VARIANT_PROPERTY(p.value,'BaseType') = N'uniqueidentifier' THEN p.value END)),
+               d.collation_name,d.is_read_only,d.is_trustworthy_on,d.is_db_chaining_on,d.source_database_id
         FROM sys.databases AS d
         JOIN sys.database_recovery_status AS r ON r.database_id = d.database_id
         LEFT JOIN sys.extended_properties AS p ON p.class = 0 AND p.major_id = 0 AND p.minor_id = 0
@@ -50,7 +51,7 @@ internal static class SqlPreparedDatabaseReadback
     {
         ct.ThrowIfCancellationRequested();
         ValidateScope(binding, plan, readId, expectedMachine, expectedInstance);
-        if (reader.FieldCount != 10 || !await reader.ReadAsync(ct).ConfigureAwait(false) ||
+        if (reader.FieldCount != 15 || !await reader.ReadAsync(ct).ConfigureAwait(false) ||
             reader.GetValue(0) is not string machine || !string.Equals(machine, expectedMachine, StringComparison.OrdinalIgnoreCase) ||
             reader.GetValue(1) is not string instance || !string.Equals(instance, expectedInstance, StringComparison.OrdinalIgnoreCase) ||
             reader.GetValue(2) is not string name || !string.Equals(name, plan.DatabaseName, StringComparison.Ordinal) ||
@@ -60,6 +61,8 @@ internal static class SqlPreparedDatabaseReadback
             reader.GetValue(7) is not Guid family || family == Guid.Empty ||
             reader.GetValue(8) is not Guid fork || fork == Guid.Empty ||
             reader.GetValue(9) is not Guid marker || marker == Guid.Empty ||
+            reader.GetValue(10) is not "Cyrillic_General_CI_AS" || reader.GetValue(11) is not false ||
+            reader.GetValue(12) is not false || reader.GetValue(13) is not false || !reader.IsDBNull(14) ||
             await reader.ReadAsync(ct).ConfigureAwait(false) || !await reader.NextResultAsync(ct).ConfigureAwait(false))
             throw new InvalidOperationException("PreparedDatabaseReadbackMismatch");
 
