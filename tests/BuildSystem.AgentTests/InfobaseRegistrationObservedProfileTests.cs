@@ -38,7 +38,7 @@ public sealed class InfobaseRegistrationObservedProfileTests
         "safe-mode-security-profile-name:", "reserve-working-processes: reconstructed", "descr: reconstructed"
     ];
 
-    private static string Output(InfobaseRegistrationReadbackScope scope) => string.Join('\n', Lines(scope)) + "\n\n";
+    internal static string Output(InfobaseRegistrationReadbackScope scope) => string.Join('\n', Lines(scope)) + "\n\n";
     private static InfobaseRegistrationReadbackResult Parse(InfobaseRegistrationReadbackScope scope, string output) =>
         InfobaseRegistrationReadback.Parse(scope, 0, false, output, Observed);
     private static void Failure(string code, InfobaseRegistrationReadbackScope scope, string output,
