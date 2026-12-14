@@ -12,6 +12,20 @@ DECLARE @login sysname=N'bs_prepared_rac_smoke';
 SELECT SYSUTCDATETIME() AS CheckedUtc, p.Enabled, p.IsolationVerified,
        p.ResourceLimitVerified, p.ScheduledJobsSuppressionVerified,
        l.is_disabled AS LoginDisabled, l.is_policy_checked AS PasswordPolicy,
+       DATALENGTH(l.sid) AS LoginSidBytes,
+       CONVERT(int, SERVERPROPERTY('IsIntegratedSecurityOnly')) AS WindowsAuthOnly,
+       (SELECT COUNT(*) FROM sys.server_permissions AS g WHERE g.grantee_principal_id=l.principal_id
+        AND g.class=100 AND g.permission_name=N'CONNECT SQL' AND g.state='G') AS DirectConnectSql,
+       (SELECT COUNT(*) FROM sys.configurations WHERE name=N'cross db ownership chaining'
+        AND TRY_CONVERT(int,value)=0 AND TRY_CONVERT(int,value_in_use)=0) AS ChainingOff,
+       (SELECT COUNT(*) FROM sys.master_files WHERE database_id=3) AS ModelFiles,
+       (SELECT COUNT(*) FROM sys.master_files WHERE database_id=3 AND size BETWEEN 1 AND 1024
+        AND ((file_id=1 AND type=0) OR (file_id=2 AND type=1))) AS ModelFilesWithinPlan,
+       (SELECT COUNT(*) FROM sys.server_permissions AS g
+        JOIN sys.server_principals AS r ON r.principal_id=g.grantee_principal_id
+        WHERE r.name=N'public' AND r.type='R' AND g.state<>'D'
+          AND NOT (g.state='G' AND ((g.class=105 AND g.permission_name=N'CONNECT')
+            OR (g.class=100 AND g.permission_name=N'VIEW ANY DATABASE')))) AS UnexpectedPublicGrants,
        (SELECT COUNT(*) FROM model.sys.database_principals AS u
         WHERE u.sid=l.sid AND u.type='S' AND u.principal_id>4) AS InheritedMappings,
        (SELECT COUNT(*) FROM model.sys.database_permissions AS g

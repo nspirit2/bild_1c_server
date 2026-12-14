@@ -32,6 +32,8 @@ internal static class SqlPreparedDatabaseCreationBatch
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
                 THROW 51000, 'Prepared database target already exists.', 1;
             {DemandChainingOff}
+            IF ISNULL(TRY_CONVERT(int, SERVERPROPERTY('IsIntegratedSecurityOnly')), 1) <> 0
+                THROW 51000, 'Prepared registration requires SQL authentication.', 1;
             SET @registrationSid = NULL;
             SELECT @registrationSid = sid FROM sys.sql_logins
                 WHERE name COLLATE Latin1_General_100_BIN2 = @registrationLogin AND DATALENGTH(sid) = 16;

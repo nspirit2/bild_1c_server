@@ -38,6 +38,8 @@ public sealed class SqlPreparedDatabaseCreationBatchTests
             "IF NOT EXISTS (SELECT 1 FROM sys.configurations WHERE name = N'cross db ownership chaining'",
             "AND TRY_CONVERT(int, value_in_use) = 0 AND TRY_CONVERT(int, value) = 0)",
             "THROW 51000, 'Prepared database requires cross-database ownership chaining off.', 1;",
+            "IF ISNULL(TRY_CONVERT(int, SERVERPROPERTY('IsIntegratedSecurityOnly')), 1) <> 0",
+            "THROW 51000, 'Prepared registration requires SQL authentication.'",
             "IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) <> 1",
             "OR NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'public' AND type = 'R')",
             "WHERE r.name = N'public' AND r.type = 'R' AND p.state <> 'D'",
