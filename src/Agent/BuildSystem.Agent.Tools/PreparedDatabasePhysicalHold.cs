@@ -50,7 +50,10 @@ internal sealed class PreparedDatabasePhysicalHold(
         await DemandCurrentAsync(ct).ConfigureAwait(false);
         await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, registrationLogin, deadline, ct).ConfigureAwait(false);
         var result = await ObserveAsync(Guid.NewGuid(), ct).ConfigureAwait(false);
-        if (result.Evidence.PreparationMarker != marker) throw Rejected();
+        if (result.Evidence.PreparationMarker != marker || !plan.MatchesFileLayout(result.Files)) throw Rejected();
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        await lease.MapPreparedUserOnceAsync(result.Evidence, deadline, ct).ConfigureAwait(false);
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
         Volatile.Write(ref dispatched, 2);
         return result.Evidence;
     }

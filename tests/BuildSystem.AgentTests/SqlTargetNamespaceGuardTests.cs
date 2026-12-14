@@ -391,6 +391,38 @@ public sealed class SqlTargetNamespaceGuardTests
         Assert.DoesNotContain(login, command.CommandText);
     }
 
+    [Theory]
+    [InlineData("success")]
+    [InlineData("marker")]
+    [InlineData("deadline")]
+    [InlineData("ambiguous")]
+    public async Task Mapping_is_one_shot_and_bound_to_the_original_creation(string mode)
+    {
+        var scope = Scope();
+        var connection = Successful();
+        connection.LoginSid = Guid.NewGuid().ToByteArray();
+        await using var lease = await Guard(connection).AcquireAsync(scope);
+        var plan = SqlPreparedDatabaseCreationPlan.Create(scope.ReservationId, 32L * 1024 * 1024);
+        var binding = new SqlPreparedDatabaseBinding(new(scope.OperationId, Guid.NewGuid(), scope.AttemptId,
+            scope.ReservationId, Guid.NewGuid(), Guid.NewGuid(), scope.CanonicalSqlServerId, scope.EndpointMappingId), plan.ReservedBytes);
+        var marker = Guid.NewGuid();
+        ProcessLaunchDeadline Deadline() => new(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
+        var deadline = Deadline();
+        var sid = await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "test_registration", deadline, default);
+        Array.Clear(sid);
+        var evidence = new SqlPreparedDatabaseEvidence(binding, Guid.NewGuid(), marker,
+            new(plan.DatabaseName, 7, DateTime.UtcNow, "ONLINE"), new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()));
+        if (mode == "ambiguous") connection.FailureAt = connection.Commands.Count;
+        if (mode == "success") await lease.MapPreparedUserOnceAsync(evidence, deadline, default);
+        else await Unavailable(() => lease.MapPreparedUserOnceAsync(
+            mode == "marker" ? evidence with { PreparationMarker = Guid.NewGuid() } : evidence,
+            mode == "deadline" ? Deadline() : deadline, default));
+        await Unavailable(() => lease.MapPreparedUserOnceAsync(evidence, deadline, default));
+        Assert.Equal(mode is "marker" or "deadline" ? 1 : 2, connection.Writes.Count);
+        if (connection.Writes.Count == 2)
+            Assert.Equal(connection.LoginSid, Assert.IsType<byte[]>(connection.Writes[1].Parameters["@expectedSid"].Value));
+    }
+
     private sealed class FakeConnection(DataTable[] results) : DbConnection
     {
         public string DatabaseName { get; set; } = "master";
@@ -453,9 +485,13 @@ public sealed class SqlTargetNamespaceGuardTests
         public override int ExecuteNonQuery() => throw new Xunit.Sdk.XunitException("unexpected synchronous mutation");
         public override async Task<int> ExecuteNonQueryAsync(CancellationToken token)
         {
-            Assert.StartsWith("IF @preparationMarker IS NULL", CommandText);
+            if (parameters.Contains("@expectedSid")) Assert.Contains("CREATE USER [bs_rac_user]", CommandText);
+            else
+            {
+                Assert.StartsWith("IF @preparationMarker IS NULL", CommandText);
+                parameters["@registrationSid"].Value = owner.LoginSid;
+            }
             owner.Writes.Add(this);
-            parameters["@registrationSid"].Value = owner.LoginSid;
             using var result = await owner.Execute(index, CommandText, token);
             return -1;
         }

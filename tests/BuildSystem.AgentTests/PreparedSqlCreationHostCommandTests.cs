@@ -34,6 +34,22 @@ public sealed class PreparedSqlCreationHostCommandTests
                 () => pin.DemandMatch(other)).Message);
     }
 
+    [Theory]
+    [InlineData("true", null)]
+    [InlineData("true", "false")]
+    [InlineData("false", "true")]
+    public async Task Both_prepared_gates_are_required_before_opening_journal(string creation, string? mapping)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Agent:PreparedSqlCreation:Enabled"] = creation,
+            ["Agent:PreparedSqlMappingEnabled"] = mapping,
+        }).Build();
+        using var output = new StringWriter();
+        Assert.Equal(3, await PreparedSqlCreationHostCommand.RunAsync(Guid.NewGuid(), config, output, new(true)));
+        Assert.Contains("PreparedSqlCreationDisabled", output.ToString());
+    }
+
     [Fact]
     public async Task Legacy_enable_does_not_enable_prepared_command_even_with_cancellation()
     {

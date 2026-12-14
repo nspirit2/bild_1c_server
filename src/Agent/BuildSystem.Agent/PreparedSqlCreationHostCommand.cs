@@ -22,8 +22,11 @@ internal static class PreparedSqlCreationHostCommand
         int code;
         try
         {
+            if (!configuration.GetValue<bool>("Agent:PreparedSqlMappingEnabled"))
+                return await EmitAsync(output, "PreparedSqlCreationDisabled", 3);
             var options = TargetCreationOneShotHostOptions.BindSection(configuration, Section);
-            if (!options.Enabled) return await EmitAsync(output, "PreparedSqlCreationDisabled", 3);
+            if (!options.Enabled)
+                return await EmitAsync(output, "PreparedSqlCreationDisabled", 3);
             ct.ThrowIfCancellationRequested();
             if (permitId == Guid.Empty || !OperatingSystem.IsWindows()) throw new InvalidOperationException();
             var login = PreparedSqlLoginPin.FromConfiguration(configuration["Agent:PreparedSqlExpectedLogin"]);

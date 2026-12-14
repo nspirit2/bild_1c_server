@@ -231,6 +231,19 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
     private int closed;
     private int failed;
     private bool preparedCreationDispatched;
+    private sealed class PendingMapping(SqlPreparedDatabaseBinding binding, SqlPreparedDatabaseCreationPlan plan,
+        Guid marker, string login, byte[] sid, ProcessLaunchDeadline deadline)
+    {
+        internal void Bind(DbCommand command, int spid, SqlPreparedDatabaseEvidence evidence, ProcessLaunchDeadline original)
+        {
+            if (!ReferenceEquals(deadline, original) || evidence.Binding != binding || evidence.ReadId == Guid.Empty ||
+                evidence.PreparationMarker != marker || evidence.Database.Name != plan.DatabaseName || evidence.Database.State != "ONLINE")
+                throw SqlTargetNamespaceGuard.Unavailable();
+            SqlPreparedRegistrationUserBatch.Bind(command, plan, spid, evidence.Database.DatabaseId,
+                evidence.Recovery, marker, login, sid);
+        }
+    }
+    private PendingMapping? mapping;
     public SqlTargetNamespaceScope Scope { get; }
     public bool Executable => false;
     public bool JobsBlocked => true;
@@ -356,6 +369,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                 launchDeadline.DemandNotExpired();
                 if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)
                     throw SqlTargetNamespaceGuard.Unavailable();
+                mapping = new(binding, plan, marker, registrationLogin, capturedSid.ToArray(), launchDeadline);
                 return capturedSid;
             }
             catch
@@ -363,6 +377,44 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                 Interlocked.Exchange(ref failed, 1);
                 throw;
             }
+            finally { gate.Release(); }
+        }
+        catch
+        {
+            Interlocked.Exchange(ref failed, 1);
+            throw SqlTargetNamespaceGuard.Unavailable();
+        }
+    }
+
+    internal async Task MapPreparedUserOnceAsync(SqlPreparedDatabaseEvidence evidence, ProcessLaunchDeadline original, CancellationToken ct)
+    {
+        using var deadline = new SqlTargetNamespaceDeadline(timeoutSeconds, ct);
+        try
+        {
+            await gate.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try
+            {
+                var pending = mapping ?? throw SqlTargetNamespaceGuard.Unavailable();
+                mapping = null;
+                SqlTargetNamespaceGuard.RequireMaster(connection);
+                await using (var command = connection.CreateCommand())
+                {
+                    pending.Bind(command, spid, evidence, original);
+                    command.CommandTimeout = deadline.CommandTimeout;
+                    Check();
+                    await command.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
+                }
+                Check();
+                SqlTargetNamespaceGuard.RequireMaster(connection);
+                void Check()
+                {
+                    deadline.Check();
+                    original.DemandNotExpired();
+                    if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)
+                        throw SqlTargetNamespaceGuard.Unavailable();
+                }
+            }
+            catch { Interlocked.Exchange(ref failed, 1); throw; }
             finally { gate.Release(); }
         }
         catch
