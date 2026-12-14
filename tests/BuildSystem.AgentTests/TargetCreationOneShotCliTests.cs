@@ -94,6 +94,16 @@ public sealed class TargetCreationOneShotCliTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(root));
     }
 
+    [Theory]
+    [InlineData("true")]
+    [InlineData("invalid-prepared-option")]
+    public async Task LegacyCommandDoesNotReadPreparedGateInActualProcess(string preparedEnabled)
+    {
+        var result = await RunAgent(["run-target-creation-once", Permit], "false", preparedEnabled);
+        AssertReceipt(result, 3, "TargetCreationOneShotDisabled");
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+    }
+
     private static void AssertRejected(Result result)
     {
         Assert.Equal(64, result.ExitCode);
@@ -118,7 +128,7 @@ public sealed class TargetCreationOneShotCliTests : IDisposable
         Assert.Equal(result.Stdout.TrimEnd('\r', '\n') + Environment.NewLine, result.Stdout);
     }
 
-    private async Task<Result> RunAgent(string[] arguments, string? enabled)
+    private async Task<Result> RunAgent(string[] arguments, string? enabled, string? preparedEnabled = null)
     {
         var start = new ProcessStartInfo(FindDotnetHost())
         {
@@ -136,6 +146,7 @@ public sealed class TargetCreationOneShotCliTests : IDisposable
         foreach (var key in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME", "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_X86" })
             if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
         if (enabled is not null) start.Environment[Enabled] = enabled;
+        if (preparedEnabled is not null) start.Environment["Agent__PreparedSqlCreation__Enabled"] = preparedEnabled;
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Agent process did not start.");
         process.StandardInput.Close();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
