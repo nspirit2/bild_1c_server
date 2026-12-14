@@ -45,20 +45,35 @@ public sealed class SqlPreparedRegistrationContainerTests
         command.CommandText = $"SELECT SUSER_SID(N'{login}')";
         var sid = Assert.IsType<byte[]>(await command.ExecuteScalarAsync());
         Assert.Equal(16, sid.Length);
-        // Linux container paths differ from the Windows-only creation batch.
-        command.CommandText = $"""
-            CREATE DATABASE [{name}]
-            ON PRIMARY (NAME=N'{name}', FILENAME=N'/var/opt/mssql/data/{name}.mdf', SIZE=8MB, MAXSIZE=96MB, FILEGROWTH=8MB)
-            LOG ON (NAME=N'{name}_log', FILENAME=N'/var/opt/mssql/data/{name}_log.ldf', SIZE=8MB, MAXSIZE=32MB, FILEGROWTH=8MB)
-            COLLATE Cyrillic_General_CI_AS;
-            """;
-        await command.ExecuteNonQueryAsync();
-        command.Parameters.Add("@marker", SqlDbType.UniqueIdentifier).Value = marker;
         command.CommandText = $"""
             DECLARE @rc int;
             EXEC @rc=sys.sp_getapplock @Resource=N'BuildSystem:target-creation:{name}', @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=0;
             IF @rc < 0 THROW 51000, 'Missing fixture lock.', 1;
-            EXEC [{name}].sys.sp_addextendedproperty @name=N'{SqlPreparedDatabaseReadback.MarkerPropertyName}', @value=@marker;
+            SELECT CONVERT(int, @@SPID);
+            """;
+        var spid = Assert.IsType<int>(await command.ExecuteScalarAsync());
+        await using var create = master.CreateCommand();
+        // Exercise the agent batch, adapting only the four path separator literals for Linux.
+        var windowsBatch = SqlPreparedDatabaseCreationBatch.Build(plan);
+        const string separator = @"N'\'";
+        Assert.Equal(5, windowsBatch.Split(separator, StringSplitOptions.None).Length);
+        create.CommandText = windowsBatch.Replace(separator, "N'/'", StringComparison.Ordinal);
+        create.Parameters.Add("@expectedSpid", SqlDbType.Int).Value = spid;
+        create.Parameters.Add("@preparationMarker", SqlDbType.UniqueIdentifier).Value = marker;
+        create.Parameters.Add("@registrationLogin", SqlDbType.NVarChar, 128).Value = login;
+        var captured = create.Parameters.Add("@registrationSid", SqlDbType.VarBinary, 85);
+        captured.Direction = ParameterDirection.Output;
+        try { await create.ExecuteNonQueryAsync(); }
+        catch (SqlException error)
+        {
+            throw new InvalidOperationException($"MappingSqlFailure:{error.Number}:{error.LineNumber}:{error.State}");
+        }
+        var pinnedSid = Assert.IsType<byte[]>(captured.Value).ToArray();
+        Assert.Equal(sid, pinnedSid);
+        var duplicate = await Assert.ThrowsAsync<SqlException>(() => create.ExecuteNonQueryAsync());
+        Assert.Equal(51000, duplicate.Number);
+        Assert.Contains("target already exists", duplicate.Message);
+        command.CommandText = $"""
             SELECT @@SPID, database_id, database_guid, family_guid, recovery_fork_guid
             FROM sys.database_recovery_status WHERE database_id=DB_ID(N'{name}');
             """;
@@ -66,8 +81,9 @@ public sealed class SqlPreparedRegistrationContainerTests
         await using (var row = await command.ExecuteReaderAsync())
         {
             Assert.True(await row.ReadAsync());
-            SqlPreparedRegistrationUserBatch.Bind(mapping, plan, Convert.ToInt32(row.GetValue(0)), row.GetInt32(1),
-                new(row.GetGuid(2), row.GetGuid(3), row.GetGuid(4)), marker, login, sid);
+            Assert.Equal(spid, Convert.ToInt32(row.GetValue(0)));
+            SqlPreparedRegistrationUserBatch.Bind(mapping, plan, spid, row.GetInt32(1),
+                new(row.GetGuid(2), row.GetGuid(3), row.GetGuid(4)), marker, login, pinnedSid);
             Assert.False(await row.ReadAsync());
         }
         var sidPin = mapping.Parameters["@expectedSid"];
@@ -89,7 +105,7 @@ public sealed class SqlPreparedRegistrationContainerTests
             Assert.Equal(1, await verify.ExecuteScalarAsync());
         }
         await Reject("identity unavailable");
-        sidPin.Value = sid;
+        sidPin.Value = pinnedSid;
         markerPin.Value = Guid.NewGuid();
         await Reject("target mismatch: marker");
         markerPin.Value = marker;
