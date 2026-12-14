@@ -10,7 +10,7 @@ internal sealed class PreparedSqlCreationCoordinator(
     RacInfobaseCreationInvocation rac, TargetCreationOneShotOptions pins, TimeProvider clock)
 {
     internal async Task<Guid?> RunWithTransportAsync(TargetCreationIntent intent, TargetCreationPermitBinding permit,
-        long reservedBytes, TargetCreationCredentialHttpClient credentials,
+        long reservedBytes, PreparedSqlLoginPin login, TargetCreationCredentialHttpClient credentials,
         TargetCreationPermitHttpClient permits, TargetCreationExecutionClaimHttpClient claims,
         Func<CancellationToken, Task> demandPairedAbsence, Func<CancellationToken, Task> demandRacAbsence,
         Func<CancellationToken, Task<DbConnection>> openTargetReader, string machine, string instance,
@@ -44,6 +44,7 @@ internal sealed class PreparedSqlCreationCoordinator(
                 using var delivered = await credentials.ResolvePreparedSqlAsync(request, reservedBytes, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 var secrets = delivered.ReadSecrets();
+                login.DemandMatch(secrets.SqlUser);
                 return new(secrets.ClusterUser, secrets.ClusterPassword, secrets.SqlUser, secrets.SqlPassword);
             }
 

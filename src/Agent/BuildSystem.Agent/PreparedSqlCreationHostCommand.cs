@@ -26,6 +26,7 @@ internal static class PreparedSqlCreationHostCommand
             if (!options.Enabled) return await EmitAsync(output, "PreparedSqlCreationDisabled", 3);
             ct.ThrowIfCancellationRequested();
             if (permitId == Guid.Empty || !OperatingSystem.IsWindows()) throw new InvalidOperationException();
+            var login = PreparedSqlLoginPin.FromConfiguration(configuration["Agent:PreparedSqlExpectedLogin"]);
             var directory = configuration["Agent:DataDirectory"];
             if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory) ||
                 directory.Any(char.IsControl) || !File.Exists(Path.Combine(directory, "agent-journal.sqlite")))
@@ -85,7 +86,7 @@ internal static class PreparedSqlCreationHostCommand
                     CanonicalSqlServerId = options.CanonicalSqlServerId, EndpointMappingId = options.EndpointMappingId,
                     RacObservationMappingId = options.RacObservationMappingId, SqlObservationMappingId = options.SqlObservationMappingId
                 }, TimeProvider.System);
-                var ack = await coordinator.RunWithTransportAsync(local.Intent, binding, bytes, credentials, permits, claims,
+                var ack = await coordinator.RunWithTransportAsync(local.Intent, binding, bytes, login, credentials, permits, claims,
                     observers.DemandPairedAbsenceAsync, observers.DemandRacAbsenceAsync, observers.OpenTargetReaderAsync,
                     options.ExpectedSqlMachineName, options.ExpectedSqlInstanceName, options.SqlTimeoutSeconds, ct).ConfigureAwait(false);
                 status = ack is not null ? "PreparedSqlRegistrationAcknowledged" : "PreparedSqlCreationUnavailable";

@@ -20,6 +20,21 @@ public sealed class PreparedSqlCreationHostCommandTests
     }
 
     [Fact]
+    public void Prepared_login_requires_a_separate_exact_redacted_pin()
+    {
+        const string expected = "test_registration_01";
+        var pin = PreparedSqlLoginPin.FromConfiguration(expected);
+        pin.DemandMatch(expected);
+        Assert.DoesNotContain(expected, pin.ToString());
+        foreach (var invalid in new string?[] { null, "", "CI", "sa", "Sa", "ci", " user", "user ", "x\ny", new string('x', 129) })
+            Assert.Equal("PreparedSqlLoginUnavailable", Assert.Throws<InvalidOperationException>(
+                () => PreparedSqlLoginPin.FromConfiguration(invalid)).Message);
+        foreach (var other in new string?[] { null, "", "ci", "sa", "another_login", expected.ToUpperInvariant(), expected + " " })
+            Assert.Equal("PreparedSqlLoginUnavailable", Assert.Throws<InvalidOperationException>(
+                () => pin.DemandMatch(other)).Message);
+    }
+
+    [Fact]
     public async Task Legacy_enable_does_not_enable_prepared_command_even_with_cancellation()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
