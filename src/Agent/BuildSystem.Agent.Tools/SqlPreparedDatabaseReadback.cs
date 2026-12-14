@@ -8,7 +8,7 @@ namespace BuildSystem.Agent.Tools;
 internal static class SqlPreparedDatabaseReadback
 {
     internal const string MarkerPropertyName = "BuildSystem.PreparedDatabaseMarker";
-    internal const string Query = $$"""
+    internal const string Query = SqlPreparedDatabaseCreationBatch.DemandChainingOff + "\n" + $$"""
         SELECT CONVERT(nvarchar(128),SERVERPROPERTY('MachineName')),
                COALESCE(CONVERT(nvarchar(128),SERVERPROPERTY('InstanceName')),N'MSSQLSERVER'),
                d.name,d.database_id,d.create_date,d.state_desc,r.database_guid,r.family_guid,r.recovery_fork_guid,

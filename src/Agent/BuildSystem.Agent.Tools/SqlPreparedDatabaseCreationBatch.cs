@@ -7,6 +7,13 @@ namespace BuildSystem.Agent.Tools;
 /// physical endpoint and current claim, and treat any uncertain execution as reconciliation only.</summary>
 internal static class SqlPreparedDatabaseCreationBatch
 {
+    // DB_CHAINING OFF on the target alone cannot override the server-wide switch.
+    internal const string DemandChainingOff = """
+        IF NOT EXISTS (SELECT 1 FROM sys.configurations WHERE name = N'cross db ownership chaining'
+            AND TRY_CONVERT(int, value_in_use) = 0 AND TRY_CONVERT(int, value) = 0)
+            THROW 51000, 'Prepared database requires cross-database ownership chaining off.', 1;
+        """;
+
     public static string Build(SqlPreparedDatabaseCreationPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -24,6 +31,7 @@ internal static class SqlPreparedDatabaseCreationBatch
                 THROW 51000, 'Prepared database namespace not held.', 1;
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
                 THROW 51000, 'Prepared database target already exists.', 1;
+            {DemandChainingOff}
             IF (SELECT COUNT(*) FROM sys.master_files WHERE database_id = 3) <> 2
                 OR NOT EXISTS (SELECT 1 FROM sys.master_files WHERE database_id = 3 AND file_id = 1
                     AND type = 0 AND size BETWEEN 1 AND {plan.InitialSizeMiB * 128})

@@ -35,6 +35,9 @@ public sealed class SqlPreparedDatabaseCreationBatchTests
             "IF @preparationMarker IS NULL",
             $"APPLOCK_MODE(N'public',N'BuildSystem:target-creation:{plan.DatabaseName}',N'Session')",
             "IF EXISTS (SELECT 1 FROM sys.databases",
+            "IF NOT EXISTS (SELECT 1 FROM sys.configurations WHERE name = N'cross db ownership chaining'",
+            "AND TRY_CONVERT(int, value_in_use) = 0 AND TRY_CONVERT(int, value) = 0)",
+            "THROW 51000, 'Prepared database requires cross-database ownership chaining off.', 1;",
             "IF (SELECT COUNT(*) FROM sys.master_files WHERE database_id = 3) <> 2",
             "AND type = 0 AND size BETWEEN 1 AND 1024",
             "AND type = 1 AND size BETWEEN 1 AND 1024",
@@ -58,6 +61,15 @@ public sealed class SqlPreparedDatabaseCreationBatchTests
         }
         Assert.DoesNotContain("sp_updateextendedproperty", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("sp_dropextendedproperty", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Readback_rechecks_server_chaining_without_changing_configuration()
+    {
+        var query = SqlPreparedDatabaseReadback.Query;
+        Assert.StartsWith(SqlPreparedDatabaseCreationBatch.DemandChainingOff, query, StringComparison.Ordinal);
+        Assert.DoesNotContain("sp_configure", query, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("RECONFIGURE", query, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
