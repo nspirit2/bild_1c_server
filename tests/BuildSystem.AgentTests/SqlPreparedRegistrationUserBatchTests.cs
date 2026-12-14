@@ -6,6 +6,30 @@ namespace BuildSystem.AgentTests;
 public sealed class SqlPreparedRegistrationUserBatchTests
 {
     [Fact]
+    public void Bind_copies_sid_and_rejects_reuse_without_opening_a_connection()
+    {
+        using var command = new Microsoft.Data.SqlClient.SqlCommand();
+        var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
+        var recovery = new SqlDatabaseRecoveryIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var sid = Guid.NewGuid().ToByteArray();
+        var original = sid.ToArray();
+        const string login = "ci_synthetic_registration";
+        void Bind(byte[] bytes) => SqlPreparedRegistrationUserBatch.Bind(command, plan, 51, 7, recovery,
+            Guid.NewGuid(), login, bytes);
+        Assert.Throws<InvalidOperationException>(() => Bind(new byte[16]));
+        Assert.Throws<InvalidOperationException>(() => Bind(new byte[17]));
+        Assert.Empty(command.Parameters);
+        Bind(sid);
+        Array.Clear(sid);
+        Assert.Equal(original, Assert.IsType<byte[]>(command.Parameters["@expectedSid"].Value));
+        Assert.Equal(login, command.Parameters["@registrationLogin"].Value);
+        Assert.DoesNotContain(login, command.CommandText);
+        Assert.Throws<InvalidOperationException>(() => Bind(original));
+        Assert.Equal(8, command.Parameters.Count);
+        Assert.Null(command.Connection);
+    }
+
+    [Fact]
     public void Mapping_requires_session_identity_marker_and_budget_before_granting_local_permissions()
     {
         var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
