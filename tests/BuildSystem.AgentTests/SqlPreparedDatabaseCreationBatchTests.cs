@@ -28,7 +28,8 @@ public sealed class SqlPreparedDatabaseCreationBatchTests
     public void Marker_is_parameterized_and_only_added_after_successful_create_under_same_lock()
     {
         var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
-        var sql = SqlPreparedDatabaseCreationBatch.Build(plan);
+        // Raw string literals preserve source line endings (CRLF on Windows checkouts).
+        var sql = SqlPreparedDatabaseCreationBatch.Build(plan).ReplaceLineEndings("\n");
         var expectedOrder = new[]
         {
             "IF @preparationMarker IS NULL",
