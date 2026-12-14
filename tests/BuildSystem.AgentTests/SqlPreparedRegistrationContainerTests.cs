@@ -128,7 +128,23 @@ public sealed class SqlPreparedRegistrationContainerTests
             Assert.Equal("bs_rac", row.GetString(1));
             for (var i = 2; i < 6; i++) Assert.Equal(0, row.GetInt32(i));
         }
+        var databaseId = (int)mapping.Parameters["@databaseId"].Value;
+        Task Check(byte[] expected) => SqlPreparedRegistrationRights.DemandAsync(restricted, name, databaseId,
+            login, expected, 15, default);
+        try { await Check(sid); }
+        catch (SqlException error)
+        {
+            throw new InvalidOperationException($"MappingSqlFailure:{error.Number}:{error.LineNumber}:{error.State}");
+        }
+        var mismatch = await Assert.ThrowsAsync<SqlException>(() => Check(Guid.NewGuid().ToByteArray()));
+        Assert.Equal(21, mismatch.State);
         probe.CommandText = "CREATE TABLE [bs_rac].[mapping_probe] (Id int NOT NULL);";
         await probe.ExecuteNonQueryAsync();
+        await Check(sid);
+        command.CommandText = $"USE [{name}]; GRANT CREATE SCHEMA TO [bs_rac_user]; USE [master];";
+        await command.ExecuteNonQueryAsync();
+        var excess = await Assert.ThrowsAsync<SqlException>(() => Check(sid));
+        Assert.Equal(51000, excess.Number);
+        Assert.Equal(22, excess.State);
     }
 }
