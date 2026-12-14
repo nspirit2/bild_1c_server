@@ -53,6 +53,34 @@ public sealed class PreparedSqlCreationHostCommandTests
         Assert.Equal(33554432L, bytes);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1000000)]
+    [InlineData(1200000)]
+    [InlineData(1230000)]
+    [InlineData(1234000)]
+    [InlineData(1234500)]
+    [InlineData(1234560)]
+    [InlineData(1234567)]
+    [InlineData(1)]
+    public void Api_timestamp_preserves_every_tick(int ticks)
+    {
+        var instant = new DateTimeOffset(2026, 12, 14, 12, 0, 0, TimeSpan.Zero).AddTicks(ticks);
+        var receipt = System.Text.Json.JsonSerializer.SerializeToElement(new { IssuedAt = instant },
+            System.Text.Json.JsonSerializerOptions.Web);
+        Assert.True(PreparedSqlCreationHostCommand.TryReadIssuedAt(receipt.GetProperty("issuedAt").GetString(), out var parsed));
+        Assert.True(instant.EqualsExact(parsed));
+    }
+
+    [Theory]
+    [InlineData("2026-12-14T12:00:00.12345678+00:00")]
+    [InlineData("2026-12-14T12:00:00.+00:00")]
+    [InlineData("2026-12-14T12:00:00Z")]
+    [InlineData("2026-12-14T12:00:00-00:00")]
+    [InlineData("2026-12-14T12:00:00")]
+    public void Rejects_ambiguous_or_overprecise_issue_times(string text) =>
+        Assert.False(PreparedSqlCreationHostCommand.TryReadIssuedAt(text, out _));
+
     [Fact]
     public void Only_exact_prepared_command_and_nonempty_permit_are_accepted()
     {

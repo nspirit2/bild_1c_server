@@ -27,8 +27,7 @@ internal static class PreparedSqlCreationHostCommand
             throw new InvalidOperationException();
         Guid Pin(string key) => expected[key] is { Length: 36 } text &&
             Guid.TryParseExact(text, "D", out var id) && id != Guid.Empty ? id : throw new InvalidOperationException();
-        if (Pin("PermitId") != permitId || !DateTimeOffset.TryParseExact(expected["IssuedAt"], "O",
-            CultureInfo.InvariantCulture, DateTimeStyles.None, out var issued) || issued.Offset != TimeSpan.Zero ||
+        if (Pin("PermitId") != permitId || !TryReadIssuedAt(expected["IssuedAt"], out var issued) ||
             !long.TryParse(expected["ReservedBytes"], NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) ||
             bytes <= 0 || bytes.ToString(CultureInfo.InvariantCulture) != expected["ReservedBytes"])
             throw new InvalidOperationException();
@@ -36,6 +35,21 @@ internal static class PreparedSqlCreationHostCommand
             Pin("RestoreIntentId"), Pin("ArtifactId"), options.AgentId, issued, issued.AddMinutes(5))
         { CredentialId = options.CredentialId, EndpointMappingId = options.EndpointMappingId };
         return (binding, bytes);
+    }
+
+    // System.Text.Json trims trailing fractional zeroes. Accept the API spelling or the full
+    // round-trip spelling only; never round sub-tick precision or infer a local offset.
+    internal static bool TryReadIssuedAt(string? text, out DateTimeOffset issued)
+    {
+        issued = default;
+        if (text is not { Length: >= 25 and <= 33 } || !text.EndsWith("+00:00", StringComparison.Ordinal))
+            return false;
+        var format = text.Length == 25 ? "yyyy-MM-dd'T'HH:mm:sszzz" : "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz";
+        if (!DateTimeOffset.TryParseExact(text, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ||
+            value.Offset != TimeSpan.Zero || (text != value.ToString("O", CultureInfo.InvariantCulture) &&
+            text != value.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture))) return false;
+        issued = value;
+        return true;
     }
 
     internal static async Task<int> RunAsync(Guid permitId, IConfiguration configuration, TextWriter output, CancellationToken ct)
