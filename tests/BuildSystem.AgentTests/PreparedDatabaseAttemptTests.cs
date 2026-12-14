@@ -27,7 +27,7 @@ public sealed class PreparedDatabaseAttemptTests
         Assert.False(recipe.Executable);
         Assert.DoesNotContain(recipe.Command.Arguments, a => a.Value == "--create-database");
         Assert.Contains(recipe.Command.Arguments, a => a.Value == "--scheduled-jobs-deny=on");
-        Assert.Equal(new[] { "begin", "paired-absence", "create", "rac-absence", "observe", "rights-before", "register", "rights-after", "observe", "dispose" },
+        Assert.Equal(new[] { "begin", "paired-absence", "create", "rac-absence", "observe", "rights-before", "register", "rights-after", "rac-readback", "observe", "dispose" },
             attempt.Events.Where(e => e != "current"));
         var createIndex = attempt.Events.IndexOf("create");
         var registerIndex = attempt.Events.IndexOf("register");
@@ -39,6 +39,7 @@ public sealed class PreparedDatabaseAttemptTests
     [Theory]
     [InlineData("create", 0)]
     [InlineData("register", 1)]
+    [InlineData("rac-readback", 1)]
     public async Task Ambiguous_write_is_not_retried_or_followed_by_another_write(string failure, int registrations)
     {
         var attempt = new Attempt { FailAt = failure };
@@ -262,6 +263,13 @@ public sealed class PreparedDatabaseAttemptTests
                 RegisterDeadline = deadline;
                 return FailAt == "register" ? Task.FromException<Guid>(new TimeoutException()) : Task.FromResult(Acknowledgement);
             }, ct);
+        }
+
+        public Task DemandRacRegistrationAsync(Guid id, CancellationToken ct)
+        {
+            Events.Add("rac-readback");
+            return id != Acknowledgement || FailAt == "rac-readback"
+                ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask;
         }
 
         public ValueTask DisposeAsync()

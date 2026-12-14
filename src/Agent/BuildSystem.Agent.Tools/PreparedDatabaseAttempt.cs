@@ -20,6 +20,7 @@ internal interface IPreparedDatabaseAttemptHold : IAsyncDisposable
         ProcessLaunchDeadline deadline, CancellationToken ct);
     Task<(SqlPreparedDatabaseEvidence Evidence, IReadOnlyCollection<SqlPreparedDatabaseFile> Files)> ObserveAsync(Guid readId, CancellationToken ct);
     Task DemandRacAbsenceAsync(CancellationToken ct);
+    Task DemandRacRegistrationAsync(Guid id, CancellationToken ct);
     Task<Guid> RegisterOnceAsync(RacInfobaseCreationCommandRecipe recipe, ProcessLaunchDeadline deadline, CancellationToken ct);
 }
 
@@ -77,6 +78,8 @@ internal static class PreparedDatabaseAttempt
                 // No retry even if the result is uncertain or the namespace/claim was lost.
                 await DemandCurrentAsync().ConfigureAwait(false);
                 if (acknowledgement == Guid.Empty) return null;
+                await hold.DemandRacRegistrationAsync(acknowledgement, ct).ConfigureAwait(false);
+                await DemandCurrentAsync().ConfigureAwait(false);
                 var finalReadId = Guid.NewGuid();
                 var (afterRegistration, finalFiles) = await hold.ObserveAsync(finalReadId, ct).ConfigureAwait(false);
                 if (afterRegistration is null || afterRegistration.ReadId != finalReadId || finalReadId == readId ||

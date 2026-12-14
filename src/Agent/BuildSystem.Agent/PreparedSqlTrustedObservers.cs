@@ -81,6 +81,26 @@ internal sealed class PreparedSqlTrustedObservers
             observed.Entries.Any(entry => string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase))) throw Unavailable();
     }
 
+    internal async Task DemandRacRegistrationAsync(Guid acknowledgedId, CancellationToken ct)
+    {
+        var scope = new InfobaseInventoryReadbackScope(request.OperationId, request.FencingToken, request.TargetIncarnationId,
+            request.CanonicalClusterId, request.RacEndpointMappingId, request.ReservationId, Guid.NewGuid(), name);
+        var observed = await rac.ObserveAsync(scope, observerCredential, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        DemandExactRegistration(scope, observed, acknowledgedId);
+    }
+
+    // Summary identifies the registration, not its SQL endpoint or scheduled-job policy.
+    internal static void DemandExactRegistration(InfobaseInventoryReadbackScope scope,
+        InfobaseInventoryReadbackResult observed, Guid acknowledgedId)
+    {
+        if (acknowledgedId == Guid.Empty || observed.Scope != scope ||
+            observed.Observation != InfobaseInventoryObservation.Present ||
+            !observed.Entries.Any(e => e.InfobaseId == acknowledgedId &&
+                string.Equals(e.Name, scope.ExpectedInfobaseName, StringComparison.Ordinal)))
+            throw Unavailable();
+    }
+
     internal Task<DbConnection> OpenTargetReaderAsync(CancellationToken ct) => OpenAsync(targetConnectionString, ct);
 
     internal Task<DbConnection> OpenRegistrationReaderAsync(RacInfobaseCreationCredentials credentials, CancellationToken ct)

@@ -18,6 +18,7 @@ internal sealed class PreparedDatabasePhysicalHold(
     Func<CancellationToken, Task> demandCurrentClaim,
     Func<CancellationToken, Task> demandPairedAbsence,
     Func<CancellationToken, Task> demandRacAbsence,
+    Func<Guid, CancellationToken, Task> demandRacRegistration,
     Func<Task> reconcile) : IPreparedDatabaseAttemptHold
 {
     private int dispatched;
@@ -44,6 +45,7 @@ internal sealed class PreparedDatabasePhysicalHold(
 
     public Task DemandPairedAbsenceAsync(CancellationToken ct) => demandPairedAbsence(ct);
     public Task DemandRacAbsenceAsync(CancellationToken ct) => demandRacAbsence(ct);
+    public Task DemandRacRegistrationAsync(Guid id, CancellationToken ct) => demandRacRegistration(id, ct);
 
     public async Task<SqlPreparedDatabaseEvidence> CreateOnceAsync(SqlPreparedDatabaseCreationPlan requested,
         Guid marker, ProcessLaunchDeadline launchDeadline, CancellationToken ct)

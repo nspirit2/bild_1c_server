@@ -88,7 +88,7 @@ internal static class PreparedSqlCreationHostCommand
                     Enabled = true, TrustedAgentId = options.AgentId, CanonicalClusterId = options.CanonicalClusterId,
                     CanonicalSqlServerId = options.CanonicalSqlServerId, EndpointMappingId = options.EndpointMappingId,
                     RacObservationMappingId = options.RacObservationMappingId, SqlObservationMappingId = options.SqlObservationMappingId
-                }, TimeProvider.System, observers.OpenRegistrationReaderAsync);
+                }, TimeProvider.System, observers.OpenRegistrationReaderAsync, observers.DemandRacRegistrationAsync);
                 var ack = await coordinator.RunWithTransportAsync(local.Intent, binding, bytes, login, credentials, permits, claims,
                     observers.DemandPairedAbsenceAsync, observers.DemandRacAbsenceAsync, observers.OpenTargetReaderAsync,
                     options.ExpectedSqlMachineName, options.ExpectedSqlInstanceName, options.SqlTimeoutSeconds, ct).ConfigureAwait(false);

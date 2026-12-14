@@ -8,7 +8,8 @@ namespace BuildSystem.Agent;
 internal sealed class PreparedSqlCreationCoordinator(
     AgentJournal journal, SqlTargetNamespaceGuard guard, RacInfobaseCreationRecipe builder,
     RacInfobaseCreationInvocation rac, TargetCreationOneShotOptions pins, TimeProvider clock,
-    Func<RacInfobaseCreationCredentials, CancellationToken, Task<DbConnection>> openRegistrationReader)
+    Func<RacInfobaseCreationCredentials, CancellationToken, Task<DbConnection>> openRegistrationReader,
+    Func<Guid, CancellationToken, Task> demandRacRegistration)
 {
     internal async Task<Guid?> RunWithTransportAsync(TargetCreationIntent intent, TargetCreationPermitBinding permit,
         long reservedBytes, PreparedSqlLoginPin login, TargetCreationCredentialHttpClient credentials,
@@ -134,7 +135,7 @@ internal sealed class PreparedSqlCreationCoordinator(
             // lease also disposes on pre-kernel failures. The lease's disposal is idempotent.
             var hold = new PreparedDatabasePhysicalHold(binding, plan, lease, rac, deadline, credentials.SqlUser, machine, instance,
                 timeoutSeconds, openTargetReader, token => openRegistrationReader(credentials, token),
-                DemandLocal, demandPairedAbsence, demandRacAbsence, Reconcile);
+                DemandLocal, demandPairedAbsence, demandRacAbsence, demandRacRegistration, Reconcile);
             return await PreparedDatabaseAttempt.RunAsync(new SingleHold(hold), binding, plan, builder,
                 credentials, deadline, duration.Token).ConfigureAwait(false);
         }
