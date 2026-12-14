@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 namespace BuildSystem.Infrastructure;
 
 /// <summary>Admin-only SQL one-attempt ledger. Neither this service nor a receipt can execute creation.</summary>
-public sealed partial class SqlTargetCreationOperations(BuildSystemDbContext db, TargetCreationOperationOptions options) : ITargetCreationOperations, ITargetCreationOperationReads
+public sealed partial class SqlTargetCreationOperations(BuildSystemDbContext db, TargetCreationOperationOptions options,
+    TargetCreationPermitOptions? permits = null) : ITargetCreationOperations, ITargetCreationOperationReads
 {
     private readonly Dictionary<Guid, RestoreIntentCanonicalMapping> mappings = options.CanonicalMappings is { Count: <= 1024 }
         ? new(options.CanonicalMappings) : [];
@@ -75,7 +76,7 @@ public sealed partial class SqlTargetCreationOperations(BuildSystemDbContext db,
             await Admin(actor, ct);
             var intent = await db.RestoreIntents.AsNoTracking().SingleOrDefaultAsync(i => i.RestoreIntentId == expectedRestoreIntentId && i.EnvironmentId == environmentId, ct)
                 ?? throw Reject(409, "TargetCreationMismatch");
-            await Admission(intent, ct);
+            await Admission(intent, ct, preparedSql: permits is { Enabled: true, PreparedSqlEnabled: true });
             var prior = await db.TargetCreationOperations.SingleOrDefaultAsync(x => x.RestoreIntentId == intent.RestoreIntentId, ct);
             if (prior is not null)
             {
@@ -108,7 +109,7 @@ public sealed partial class SqlTargetCreationOperations(BuildSystemDbContext db,
                 ?? throw Reject(404, "TargetCreationNotFound");
             var intent = await db.RestoreIntents.AsNoTracking().SingleOrDefaultAsync(x => x.RestoreIntentId == row.RestoreIntentId, ct)
                 ?? throw Reject(409, "TargetCreationMismatch");
-            await Admission(intent, ct); // Even exact replay requires CURRENT authorization and retained stage binding.
+            await Admission(intent, ct, preparedSql: permits is { Enabled: true, PreparedSqlEnabled: true }); // Even exact replay requires CURRENT authorization and retained stage binding.
             _ = Receipt(row, intent, false);
             var sameAttempt = row.AttemptId == attemptId && row.AttemptExpectedRevision == expectedRevision;
             if (!sameAttempt && await db.TargetCreationOperations.AnyAsync(x => x.AttemptId == attemptId && x.OperationId != operationId, ct))
@@ -168,7 +169,7 @@ public sealed partial class SqlTargetCreationOperations(BuildSystemDbContext db,
             throw Reject(403, "TargetCreationForbidden");
     }
 
-    internal async Task Admission(RestoreIntentRecord i, CancellationToken ct)
+    internal async Task Admission(RestoreIntentRecord i, CancellationToken ct, bool preparedSql = false)
     {
         RequestRejectedException Mismatch() => Reject(409, "TargetCreationMismatch");
         var environment = await db.TestEnvironments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == i.EnvironmentId, ct);
@@ -204,7 +205,8 @@ public sealed partial class SqlTargetCreationOperations(BuildSystemDbContext db,
             join source in db.DiskArchives.AsNoTracking() on version.ArchiveId equals source.Id
             where version.Id == i.ArchiveVersionId select source).SingleOrDefaultAsync(ct);
         if (root is null || pool is null || agent is null || !root.Enabled || !pool.Enabled || !pool.SupportsDt ||
-            !pool.ScheduledJobsSuppressionVerified || !pool.IsolationVerified || !pool.ResourceLimitVerified || agent.State != "Approved" || root.AgentScopeId != agent.Id ||
+            !pool.ScheduledJobsSuppressionVerified || (!preparedSql && (!pool.IsolationVerified || !pool.ResourceLimitVerified)) ||
+            agent.State != "Approved" || root.AgentScopeId != agent.Id ||
             pool.AgentScopeId != agent.Id || agent.PoolId != pool.Id || reservation.PoolId != pool.Id ||
             !await db.Projects.AnyAsync(x => x.Id == environment.ProjectId && x.Enabled &&
                 x.PreparationProfileVersion == i.PreparationProfileVersion, ct) ||

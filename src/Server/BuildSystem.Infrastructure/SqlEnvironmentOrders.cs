@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BuildSystem.Infrastructure;
 
-public sealed class SqlEnvironmentOrders(BuildSystemDbContext db) : IEnvironmentOrders
+public sealed class SqlEnvironmentOrders(BuildSystemDbContext db, TargetCreationPermitOptions? permits = null) : IEnvironmentOrders
 {
     public async Task<OrderReceipt> CreateAsync(Actor actor, string idempotencyKey, CreateEnvironmentRequest request, CancellationToken ct)
     {
@@ -30,11 +30,13 @@ public sealed class SqlEnvironmentOrders(BuildSystemDbContext db) : IEnvironment
             }
             await LockAsync("BuildSystem:root:" + source.Root.Id.ToString("N"), ct);
             source = await LoadSourceAsync(input, ct);
+            // An order only reserves/stages. Physical creation still requires a mode-bound permit.
+            var preparedDt = permits is { Enabled: true, PreparedSqlEnabled: true } && source.Version.Format == "dt";
             var poolId = await (from mapping in db.ProjectPools
                                 join p in db.EnvironmentPools on mapping.PoolId equals p.Id
                                 where mapping.ProjectId == input.ProjectId && mapping.Enabled && p.Enabled &&
                                     p.AgentScopeId == source.Root.AgentScopeId && p.IsolationPolicyId == source.Root.IsolationPolicyId &&
-                                    (input.StageOnly || (p.IsolationVerified && p.ScheduledJobsSuppressionVerified && p.ResourceLimitVerified)) &&
+                                    (input.StageOnly || (p.ScheduledJobsSuppressionVerified && (preparedDt || (p.IsolationVerified && p.ResourceLimitVerified)))) &&
                                     (source.Version.Format == "dt" ? p.SupportsDt : p.SupportsBak)
                                 orderby p.Id select (Guid?)p.Id).FirstOrDefaultAsync(ct)
                 ?? throw Reject(409, "PoolUnavailable");
@@ -49,7 +51,8 @@ public sealed class SqlEnvironmentOrders(BuildSystemDbContext db) : IEnvironment
                 pool.AgentScopeId != source.Root.AgentScopeId || string.IsNullOrWhiteSpace(project.PreparationProfileVersion) ||
                 string.IsNullOrWhiteSpace(project.IsolationPolicyId) || project.IsolationPolicyId != pool.IsolationPolicyId ||
                 pool.IsolationPolicyId != source.Root.IsolationPolicyId ||
-                (!input.StageOnly && (!pool.IsolationVerified || !pool.ScheduledJobsSuppressionVerified || !pool.ResourceLimitVerified)) ||
+                (!input.StageOnly && (!pool.ScheduledJobsSuppressionVerified ||
+                    (!(preparedDt && source.Version.Format == "dt") && (!pool.IsolationVerified || !pool.ResourceLimitVerified)))) ||
                 (source.Version.Format == "dt" ? !pool.SupportsDt : !pool.SupportsBak) || pool.MaxStagingBytes <= 0)
                 throw Reject(409, "PoolNotReady");
             var limits = await db.EnvironmentQuotas.SingleOrDefaultAsync(x => x.SubjectId == actor.UserId, ct)

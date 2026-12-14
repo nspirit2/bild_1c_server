@@ -50,7 +50,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             await ledger.Admin(actor, ct);
             var operation = await Operation(operationId, ct);
             var intent = await Intent(operation, ct);
-            await ledger.Admission(intent, ct); // Current admission precedes even an exact replay lookup.
+            await ledger.Admission(intent, ct, preparedSql); // Current admission precedes even an exact replay lookup.
             _ = SqlTargetCreationOperations.Receipt(operation, intent, false);
             if (credentialId is { } credential)
                 await RequireCurrentCredential(credential, endpointMappingId!.Value, intent, await Now(ct), ct);
@@ -147,7 +147,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
             var operation = await Operation(row.OperationId, ct);
             var intent = await Intent(operation, ct);
             if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
-            await ledger.Admission(intent, ct); // Current admission is required even for an exact replay.
+            await ledger.Admission(intent, ct, preparedSql: preparedBudget is not null); // Current admission is required even for an exact replay.
             if (preparedBudget is { } expected && await RequirePreparedBudget(db, intent, ct) != expected)
                 throw Reject(409, "TargetCreationPermitMismatch");
             return await RecordStartCore(new Actor(agent.Id, false), row, operation, intent,
@@ -184,7 +184,7 @@ public sealed class SqlTargetCreationPermits(BuildSystemDbContext db, TargetCrea
                 x => x.OperationId == row.OperationId, ct) ?? throw Reject(404, "TargetCreationNotFound");
             var intent = await Intent(operation, ct);
             if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
-            await ledger.Admission(intent, ct); // Recheck current global, root and pool admission in lock order.
+            await ledger.Admission(intent, ct, preparedSql); // Recheck current global, root and pool admission in lock order.
             var now = await Now(ct); // SQL UTC time, never the agent's clock or a renewed deadline.
             if (row.CredentialId is not { } credentialId || row.EndpointMappingId is not { } mappingId ||
                 row.State != TargetCreationPermitState.Prepared || row.Revision != 1 ||

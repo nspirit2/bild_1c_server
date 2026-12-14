@@ -23,8 +23,10 @@ public sealed class SqlTargetCreationOperationTests
 
     // Local fixture: the restore-intent and observation preparation helpers are intentionally private.
     // All stage and restore pins originate from the standard control services, not fabricated ledger rows.
-    internal static async Task<Seed> PrepareAsync(SqlServerTestDatabase sql, bool stageOnly = false)
+    internal static async Task<Seed> PrepareAsync(SqlServerTestDatabase sql, bool stageOnly = false,
+        TargetCreationPermitOptions? prepared = null)
     {
+        var budget = prepared is null ? 100L : 32L * 1024 * 1024;
         await sql.ApplyMigrationsAsync();
         var admin = new Actor(Guid.NewGuid(), true); var owner = new Actor(Guid.NewGuid(), false);
         var project = Guid.NewGuid(); var pool = Guid.NewGuid(); var root = Guid.NewGuid();
@@ -46,21 +48,22 @@ public sealed class SqlTargetCreationOperationTests
         db.ArchiveRootProjects.Add(new ArchiveRootProject { RootId = root, ProjectId = project });
         db.DiskArchives.Add(new DiskArchive { Id = archive, RootId = root, RelativePath = "creation-ledger.dt" });
         db.DiskArchiveVersions.Add(new DiskArchiveVersion { Id = version, ArchiveId = archive,
-            Sha256 = Hash, SizeBytes = 10, Format = "dt", State = "Ready", EstimatedDbBytes = 100 });
+            Sha256 = Hash, SizeBytes = 10, Format = "dt", State = "Ready", EstimatedDbBytes = budget });
         db.EnvironmentPools.Add(new EnvironmentPool { Id = pool, Enabled = true,
             ClusterId = cluster, SqlServerId = server, AgentScopeId = agent,
-            IsolationPolicyId = "isolated", CapacityBytes = 100000, MaxEnvironmentBytes = 10000,
+            IsolationPolicyId = "isolated", CapacityBytes = Math.Max(100000, 2 * budget), MaxEnvironmentBytes = Math.Max(10000, budget),
             MaxStagingBytes = 10000, MaxConcurrentProvisioning = 5, SupportsDt = true,
-            IsolationVerified = !stageOnly, ScheduledJobsSuppressionVerified = !stageOnly, ResourceLimitVerified = !stageOnly });
+            IsolationVerified = !stageOnly && prepared is null, ScheduledJobsSuppressionVerified = !stageOnly,
+            ResourceLimitVerified = !stageOnly && prepared is null });
         db.ProjectPools.Add(new ProjectPool { ProjectId = project, PoolId = pool, Enabled = true });
         db.EnvironmentQuotas.Add(new EnvironmentQuota { SubjectId = owner.UserId, MaxActiveEnvironments = 5,
-            MaxConcurrentProvisioning = 5, MaxStorageBytes = 100000, MaxTtlDays = 30 });
+            MaxConcurrentProvisioning = 5, MaxStorageBytes = Math.Max(100000, 2 * budget), MaxTtlDays = 30 });
         await db.SaveChangesAsync();
         var control = new SqlAgentControl(db);
         var ticket = await control.CreateEnrollmentAsync(admin, new(agent, "creation-worker", pool), Ct);
         await control.RegisterAsync(new(agent, ticket.EnrollmentId, ticket.Token, "creation-worker"), Ct);
         var credential = await control.ApproveAsync(admin, agent, Ct);
-        var order = await new SqlEnvironmentOrders(db).CreateAsync(owner, "creation-order",
+        var order = await new SqlEnvironmentOrders(db, prepared).CreateAsync(owner, "creation-order",
             new CreateEnvironmentRequest(project, "creation", "archive", new(version), 7)
                 { Mode = stageOnly ? "archive-stage-only" : "archive" }, Ct);
         var grant = Assert.IsType<StageLeaseGrant>(await new SqlArchiveStageControl(db,

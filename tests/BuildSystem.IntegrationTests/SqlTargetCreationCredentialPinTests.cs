@@ -110,6 +110,42 @@ public sealed class SqlTargetCreationCredentialPinTests
     }
 
     [SqlServerFact]
+    public async Task Dt_pool_with_only_jobs_suppression_admits_prepared_not_legacy_and_rechecks_before_start()
+    {
+        await using var sql = await SqlServerTestDatabase.CreateAsync();
+        var gates = new TargetCreationPermitOptions { Enabled = true, PreparedSqlEnabled = true,
+            AgentStartEnabled = true, CredentialBindingEnabled = true };
+        var seed = await SqlTargetCreationOperationTests.PrepareAsync(sql, prepared: gates);
+        await using var db = sql.NewContext();
+        var operation = await new SqlTargetCreationOperations(db, seed.Options, gates).RegisterAsync(seed.Admin,
+            seed.Order.EnvironmentId, seed.Restore.RestoreIntentId, Ct);
+        Assert.False(operation.Executable);
+        var binding = Binding(operation); await Store(sql, seed, binding);
+        var service = new SqlTargetCreationPermits(db, gates, seed.Options);
+        var permit = Guid.NewGuid(); var attempt = Guid.NewGuid();
+        await Rejected(() => Issue(service, seed, operation, permit, attempt, binding));
+        Task<TargetCreationPermitReceipt> Prepare() => service.IssuePreparedSqlAsync(seed.Admin, operation.OperationId,
+            operation.Revision, permit, attempt, binding.CredentialId, binding.EndpointMappingId, Ct);
+        Task SetJobs(bool value) => db.EnvironmentPools.Where(p => p.Id == seed.Pool)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.ScheduledJobsSuppressionVerified, value), Ct);
+        await SetJobs(false);
+        await Rejected(Prepare);
+        await SetJobs(true);
+        var issued = await Prepare();
+        Pins(issued, binding); Assert.True(issued.NewlyRecorded);
+        const long budget = 32L * 1024 * 1024;
+        Assert.Equal(budget, issued.PreparedReservedBytes);
+        Task<TargetCreationPermitReceipt> Start() => service.RecordPreparedSqlAgentStartAsync(
+            seed.Credential.Token, permit, 1, attempt, budget, Ct);
+        await SetJobs(false);
+        await Rejected(Prepare);
+        await Rejected(Start);
+        Assert.Null((await db.TargetCreationPermits.AsNoTracking().SingleAsync()).StartedAt);
+        await SetJobs(true);
+        Assert.True((await Start()).NewlyRecorded);
+    }
+
+    [SqlServerFact]
     public async Task Bound_issue_persists_metadata_only_exact_replays_and_conflicts_with_rotation_mapping_and_legacy()
     {
         await using var sql = await SqlServerTestDatabase.CreateAsync();

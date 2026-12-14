@@ -122,7 +122,7 @@ public sealed class SqlTargetCreationCredentialResolver(BuildSystemDbContext db,
                     var intent = await db.RestoreIntents.AsNoTracking()
                         .SingleOrDefaultAsync(x => x.RestoreIntentId == operation.RestoreIntentId, ct) ?? throw Unavailable();
                     if (agent.Id != intent.AgentId) throw Reject(403, "TargetCreationPermitForbidden");
-                    await ledger.Admission(intent, ct);
+                    await ledger.Admission(intent, ct, preparedSql: preparedBudget is not null);
                     _ = SqlTargetCreationPermits.Receipt(permit, operation, intent, false, preparedBudget);
                     if (preparedBudget is { } expected &&
                         await SqlTargetCreationPermits.RequirePreparedBudget(db, intent, ct) != expected)
