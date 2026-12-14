@@ -353,9 +353,12 @@ public sealed class SqlTargetNamespaceGuardTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Prepared_create_dispatches_once_on_original_session_even_after_ambiguous_failure(bool fail)
+    [InlineData(false, 16)]
+    [InlineData(true, 16)]
+    [InlineData(false, 0)]
+    [InlineData(false, 15)]
+    [InlineData(false, 17)]
+    public async Task Prepared_create_dispatches_once_on_original_session_even_after_ambiguous_failure(bool fail, int sidLength)
     {
         var scope = Scope();
         var connection = Successful();
@@ -366,14 +369,15 @@ public sealed class SqlTargetNamespaceGuardTests
         var marker = Guid.NewGuid();
         var deadline = new ProcessLaunchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
         const string login = "test_registration_01";
-        Task Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, login, deadline, default);
+        connection.LoginSid = Enumerable.Repeat((byte)42, sidLength).ToArray();
+        Task<byte[]> Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, login, deadline, default);
         await Unavailable(() => lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "", deadline, default));
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { AttemptId = Guid.NewGuid() } }));
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { EndpointMappingId = Guid.NewGuid() } }));
         Assert.Empty(connection.Writes);
         connection.FailureAt = fail ? 3 : int.MinValue;
-        if (fail) await Unavailable(() => Create(binding));
-        else await Create(binding);
+        if (fail || sidLength != 16) await Unavailable(() => Create(binding));
+        else Assert.Equal(connection.LoginSid, await Create(binding));
         await Unavailable(() => Create(binding));
         Assert.Equal(1, connection.OpenCount);
         var command = Assert.Single(connection.Writes);
@@ -382,7 +386,8 @@ public sealed class SqlTargetNamespaceGuardTests
         Assert.Collection(command.Parameters.Cast<DbParameter>(),
             p => { Assert.Equal("@expectedSpid", p.ParameterName); Assert.Equal(DbType.Int32, p.DbType); Assert.Equal(51, p.Value); },
             p => { Assert.Equal("@preparationMarker", p.ParameterName); Assert.Equal(DbType.Guid, p.DbType); Assert.Equal(marker, p.Value); },
-            p => { Assert.Equal("@registrationLogin", p.ParameterName); Assert.Equal(DbType.String, p.DbType); Assert.Equal(login, p.Value); });
+            p => { Assert.Equal("@registrationLogin", p.ParameterName); Assert.Equal(DbType.String, p.DbType); Assert.Equal(login, p.Value); },
+            p => { Assert.Equal("@registrationSid", p.ParameterName); Assert.Equal(DbType.Binary, p.DbType); Assert.Equal(ParameterDirection.Output, p.Direction); });
         Assert.DoesNotContain(login, command.CommandText);
     }
 
@@ -395,6 +400,7 @@ public sealed class SqlTargetNamespaceGuardTests
         public int ExtraResultAt { get; set; } = -1;
         public List<FakeCommand> Commands { get; } = [];
         public List<FakeCommand> Writes { get; } = [];
+        public byte[] LoginSid { get; set; } = [];
         public CancellationToken OpenToken { get; private set; }
         public bool WasDisposed { get; private set; }
         [AllowNull] public override string ConnectionString { get; set; } = "Pooling=false;ConnectRetryCount=0;Password=" + Secret;
@@ -449,6 +455,7 @@ public sealed class SqlTargetNamespaceGuardTests
         {
             Assert.StartsWith("IF @preparationMarker IS NULL", CommandText);
             owner.Writes.Add(this);
+            parameters["@registrationSid"].Value = owner.LoginSid;
             using var result = await owner.Execute(index, CommandText, token);
             return -1;
         }

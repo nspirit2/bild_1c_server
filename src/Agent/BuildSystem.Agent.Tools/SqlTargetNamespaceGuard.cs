@@ -298,7 +298,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
 
     // Host-only write primitive. The host must have durably consumed a current prepared-mode
     // claim and verified paired absence before calling this method. No connection is exported.
-    internal async Task CreatePreparedDatabaseOnceAsync(SqlPreparedDatabaseBinding binding,
+    internal async Task<byte[]> CreatePreparedDatabaseOnceAsync(SqlPreparedDatabaseBinding binding,
         SqlPreparedDatabaseCreationPlan plan, Guid marker, string registrationLogin, ProcessLaunchDeadline launchDeadline, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(registrationLogin) || registrationLogin.Length > 128 ||
@@ -318,6 +318,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                 if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0 || preparedCreationDispatched)
                     throw SqlTargetNamespaceGuard.Unavailable();
                 SqlTargetNamespaceGuard.RequireMaster(connection);
+                byte[] capturedSid;
                 await using (var command = connection.CreateCommand())
                 {
                     command.CommandText = SqlPreparedDatabaseCreationBatch.Build(plan);
@@ -326,12 +327,21 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                     AddParameter("@expectedSpid", DbType.Int32, spid);
                     AddParameter("@preparationMarker", DbType.Guid, marker);
                     AddParameter("@registrationLogin", DbType.String, registrationLogin);
+                    var sid = command.CreateParameter();
+                    sid.ParameterName = "@registrationSid";
+                    sid.DbType = DbType.Binary;
+                    sid.Size = 85;
+                    sid.Direction = ParameterDirection.Output;
+                    command.Parameters.Add(sid);
                     deadline.Check();
                     launchDeadline.DemandNotExpired();
                     if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)
                         throw SqlTargetNamespaceGuard.Unavailable();
                     preparedCreationDispatched = true;
                     await command.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
+                    if (sid.Value is not byte[] { Length: 16 } value || value.All(b => b == 0))
+                        throw SqlTargetNamespaceGuard.Unavailable();
+                    capturedSid = value.ToArray();
 
                     void AddParameter(string name, DbType type, object value)
                     {
@@ -346,6 +356,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                 launchDeadline.DemandNotExpired();
                 if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)
                     throw SqlTargetNamespaceGuard.Unavailable();
+                return capturedSid;
             }
             catch
             {

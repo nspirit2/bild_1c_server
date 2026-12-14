@@ -32,7 +32,11 @@ internal static class SqlPreparedDatabaseCreationBatch
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
                 THROW 51000, 'Prepared database target already exists.', 1;
             {DemandChainingOff}
+            SET @registrationSid = NULL;
+            SELECT @registrationSid = sid FROM sys.sql_logins
+                WHERE name COLLATE Latin1_General_100_BIN2 = @registrationLogin AND DATALENGTH(sid) = 16;
             IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) <> 1
+                OR @registrationSid IS NULL
                 OR NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'public' AND type = 'R')
                 OR EXISTS (
                     SELECT 1 FROM sys.server_permissions AS p
@@ -44,6 +48,7 @@ internal static class SqlPreparedDatabaseCreationBatch
                     SELECT 1 FROM sys.sql_logins AS l
                     WHERE l.name COLLATE Latin1_General_100_BIN2 = @registrationLogin
                       AND DATALENGTH(l.name) = DATALENGTH(@registrationLogin)
+                      AND l.sid = @registrationSid
                       AND l.sid <> 0x01 AND l.is_disabled = 0 AND l.is_policy_checked = 1
                       AND NOT EXISTS (SELECT 1 FROM sys.server_role_members AS m WHERE m.member_principal_id = l.principal_id)
                       AND EXISTS (SELECT 1 FROM sys.server_permissions AS p WHERE p.grantee_principal_id = l.principal_id
