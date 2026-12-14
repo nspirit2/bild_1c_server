@@ -93,7 +93,22 @@ public sealed class SqlPreparedRegistrationContainerTests
         create.Parameters.Add("@preparationMarker", SqlDbType.UniqueIdentifier).Value = marker;
         create.Parameters.Add("@registrationLogin", SqlDbType.NVarChar, 128).Value = login;
         var captured = create.Parameters.Add("@registrationSid", SqlDbType.VarBinary, 85);
-        captured.Direction = ParameterDirection.Output;
+        captured.Direction = ParameterDirection.InputOutput;
+        var preflight = new SqlConnectionStringBuilder(cs.ConnectionString) { UserID = login, Password = password };
+        async Task<byte[]> Authenticate()
+        {
+            await using var fresh = new SqlConnection(preflight.ConnectionString);
+            await fresh.OpenAsync();
+            return await SqlPreparedRegistrationRights.PreflightAsync(fresh, login, 15, default);
+        }
+        var authenticated = await Authenticate();
+        Assert.Equal(sid, authenticated);
+        captured.Value = Guid.NewGuid().ToByteArray();
+        var changed = await Assert.ThrowsAsync<SqlException>(() => create.ExecuteNonQueryAsync());
+        Assert.Contains("login not admitted", changed.Message);
+        command.CommandText = $"SELECT COUNT(*) FROM sys.databases WHERE name=N'{name}'";
+        Assert.Equal(0, await command.ExecuteScalarAsync());
+        captured.Value = authenticated;
         try { await create.ExecuteNonQueryAsync(); }
         catch (SqlException error)
         {
@@ -165,6 +180,9 @@ public sealed class SqlPreparedRegistrationContainerTests
             throw new InvalidOperationException($"MappingSqlFailure:{error.Number}:{error.LineNumber}:{error.State}");
         }
         await Reject("already mapped");
+        var notDedicated = await Assert.ThrowsAsync<SqlException>(Authenticate);
+        Assert.Equal(51000, notDedicated.Number);
+        Assert.Equal(24, notDedicated.State);
         var mapped = await Observe(created);
         cs.InitialCatalog = name;
         cs.UserID = login;

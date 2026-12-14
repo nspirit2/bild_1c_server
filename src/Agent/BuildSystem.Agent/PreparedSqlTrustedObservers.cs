@@ -127,11 +127,12 @@ internal sealed class PreparedSqlTrustedObservers
 
     internal Task<DbConnection> OpenTargetReaderAsync(CancellationToken ct) => OpenAsync(targetConnectionString, ct);
 
-    internal Task<DbConnection> OpenRegistrationReaderAsync(RacInfobaseCreationCredentials credentials, CancellationToken ct)
+    internal Task<DbConnection> OpenRegistrationReaderAsync(RacInfobaseCreationCredentials credentials, bool preflight, CancellationToken ct)
     {
         // Same trusted endpoint, TLS and target catalog; never reuse an administrator's connection.
         var builder = new SqlConnectionStringBuilder(targetConnectionString)
         {
+            InitialCatalog = preflight ? "master" : name,
             IntegratedSecurity = false, UserID = credentials.SqlUser, Password = credentials.SqlPassword,
             Pooling = false, ConnectRetryCount = 0, PersistSecurityInfo = false, Enlist = false
         };

@@ -312,9 +312,11 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
     // Host-only write primitive. The host must have durably consumed a current prepared-mode
     // claim and verified paired absence before calling this method. No connection is exported.
     internal async Task<byte[]> CreatePreparedDatabaseOnceAsync(SqlPreparedDatabaseBinding binding,
-        SqlPreparedDatabaseCreationPlan plan, Guid marker, string registrationLogin, ProcessLaunchDeadline launchDeadline, CancellationToken ct)
+        SqlPreparedDatabaseCreationPlan plan, Guid marker, string registrationLogin, byte[] authenticatedSid,
+        ProcessLaunchDeadline launchDeadline, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(registrationLogin) || registrationLogin.Length > 128 ||
+        if (authenticatedSid is not { Length: 16 } || authenticatedSid.All(b => b == 0) ||
+            string.IsNullOrWhiteSpace(registrationLogin) || registrationLogin.Length > 128 ||
             binding?.Scope is not { } scope || plan is null || launchDeadline is null || marker == Guid.Empty ||
             binding.ReservedBytes != plan.ReservedBytes || plan.ReservationId != Scope.ReservationId ||
             scope.OperationId != Scope.OperationId || scope.AttemptId != Scope.AttemptId ||
@@ -344,7 +346,8 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                     sid.ParameterName = "@registrationSid";
                     sid.DbType = DbType.Binary;
                     sid.Size = 85;
-                    sid.Direction = ParameterDirection.Output;
+                    sid.Direction = ParameterDirection.InputOutput;
+                    sid.Value = authenticatedSid.ToArray();
                     command.Parameters.Add(sid);
                     deadline.Check();
                     launchDeadline.DemandNotExpired();
@@ -352,7 +355,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                         throw SqlTargetNamespaceGuard.Unavailable();
                     preparedCreationDispatched = true;
                     await command.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
-                    if (sid.Value is not byte[] { Length: 16 } value || value.All(b => b == 0))
+                    if (sid.Value is not byte[] { Length: 16 } value || !value.SequenceEqual(authenticatedSid))
                         throw SqlTargetNamespaceGuard.Unavailable();
                     capturedSid = value.ToArray();
 

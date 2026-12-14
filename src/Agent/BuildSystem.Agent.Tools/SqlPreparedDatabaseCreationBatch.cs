@@ -34,11 +34,13 @@ internal static class SqlPreparedDatabaseCreationBatch
             {DemandChainingOff}
             IF ISNULL(TRY_CONVERT(int, SERVERPROPERTY('IsIntegratedSecurityOnly')), 1) <> 0
                 THROW 51000, 'Prepared registration requires SQL authentication.', 1;
+            DECLARE @authenticatedSid varbinary(85) = @registrationSid;
             SET @registrationSid = NULL;
             SELECT @registrationSid = sid FROM sys.sql_logins
                 WHERE name COLLATE Latin1_General_100_BIN2 = @registrationLogin AND DATALENGTH(sid) = 16;
             IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) <> 1
-                OR @registrationSid IS NULL
+                OR @registrationSid IS NULL OR @authenticatedSid IS NULL
+                OR DATALENGTH(@authenticatedSid) <> 16 OR @authenticatedSid <> @registrationSid
                 OR NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'public' AND type = 'R')
                 OR EXISTS (
                     SELECT 1 FROM sys.server_permissions AS p

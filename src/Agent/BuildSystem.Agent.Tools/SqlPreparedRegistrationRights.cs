@@ -6,6 +6,40 @@ namespace BuildSystem.Agent.Tools;
 internal static class SqlPreparedRegistrationRights
 {
     // Run as the authenticated login itself, never under an administrator or EXECUTE AS.
+    internal static async Task<byte[]> PreflightAsync(DbConnection connection, string login, int timeout, CancellationToken ct)
+    {
+        if (connection.State != ConnectionState.Open || connection.Database != "master" || timeout is < 1 or > 60 ||
+            string.IsNullOrWhiteSpace(login) || login.Length > 128) throw Unavailable();
+        await using var command = connection.CreateCommand();
+        command.CommandTimeout = timeout;
+        command.CommandText = """
+            IF DB_ID() <> 1 OR ORIGINAL_LOGIN() COLLATE Latin1_General_100_BIN2 <> @login
+              OR DATALENGTH(ORIGINAL_LOGIN()) <> DATALENGTH(@login)
+              OR SUSER_SNAME() COLLATE Latin1_General_100_BIN2 <> @login
+              OR ISNULL(IS_SRVROLEMEMBER('sysadmin'), 1) <> 0
+              OR ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE'), 0) <> 1
+              OR EXISTS (SELECT 1 FROM sys.fn_my_permissions(NULL, 'SERVER')
+                         WHERE permission_name NOT IN ('CONNECT SQL', 'VIEW ANY DATABASE'))
+              OR EXISTS (SELECT 1 FROM sys.databases d WHERE d.database_id > 4
+                  AND (d.state <> 0 OR d.user_access <> 0 OR ISNULL(HAS_DBACCESS(d.name), 1) <> 0))
+              THROW 51000, 'Prepared login isolation preflight failed.', 24;
+            SELECT SUSER_SID();
+            """;
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@login";
+        parameter.DbType = DbType.String;
+        parameter.Size = 128;
+        parameter.Value = login;
+        command.Parameters.Add(parameter);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false) || reader.FieldCount != 1 ||
+            reader.GetValue(0) is not byte[] { Length: 16 } sid || sid.All(b => b == 0) ||
+            await reader.ReadAsync(ct).ConfigureAwait(false) || await reader.NextResultAsync(ct).ConfigureAwait(false))
+            throw Unavailable();
+        ct.ThrowIfCancellationRequested();
+        return sid.ToArray();
+    }
+
     internal const string CheckSql = """
         SET NOCOUNT ON;
         IF DB_ID() <> @databaseId OR DB_ID() <= 4

@@ -370,8 +370,10 @@ public sealed class SqlTargetNamespaceGuardTests
         var deadline = new ProcessLaunchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
         const string login = "test_registration_01";
         connection.LoginSid = Enumerable.Repeat((byte)42, sidLength).ToArray();
-        Task<byte[]> Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, login, deadline, default);
-        await Unavailable(() => lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "", deadline, default));
+        var pin = Enumerable.Repeat((byte)42, 16).ToArray();
+        Task<byte[]> Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, login, pin, deadline, default);
+        await Unavailable(() => lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "", pin, deadline, default));
+        await Unavailable(() => lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, login, new byte[16], deadline, default));
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { AttemptId = Guid.NewGuid() } }));
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { EndpointMappingId = Guid.NewGuid() } }));
         Assert.Empty(connection.Writes);
@@ -387,7 +389,7 @@ public sealed class SqlTargetNamespaceGuardTests
             p => { Assert.Equal("@expectedSpid", p.ParameterName); Assert.Equal(DbType.Int32, p.DbType); Assert.Equal(51, p.Value); },
             p => { Assert.Equal("@preparationMarker", p.ParameterName); Assert.Equal(DbType.Guid, p.DbType); Assert.Equal(marker, p.Value); },
             p => { Assert.Equal("@registrationLogin", p.ParameterName); Assert.Equal(DbType.String, p.DbType); Assert.Equal(login, p.Value); },
-            p => { Assert.Equal("@registrationSid", p.ParameterName); Assert.Equal(DbType.Binary, p.DbType); Assert.Equal(ParameterDirection.Output, p.Direction); });
+            p => { Assert.Equal("@registrationSid", p.ParameterName); Assert.Equal(DbType.Binary, p.DbType); Assert.Equal(ParameterDirection.InputOutput, p.Direction); });
         Assert.DoesNotContain(login, command.CommandText);
     }
 
@@ -408,7 +410,7 @@ public sealed class SqlTargetNamespaceGuardTests
         var marker = Guid.NewGuid();
         ProcessLaunchDeadline Deadline() => new(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
         var deadline = Deadline();
-        var sid = await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "test_registration", deadline, default);
+        var sid = await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "test_registration", connection.LoginSid, deadline, default);
         Array.Clear(sid);
         var evidence = new SqlPreparedDatabaseEvidence(binding, Guid.NewGuid(), marker,
             new(plan.DatabaseName, 7, DateTime.UtcNow, "ONLINE"), new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()));

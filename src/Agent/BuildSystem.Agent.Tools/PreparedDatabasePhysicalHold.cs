@@ -14,7 +14,7 @@ internal sealed class PreparedDatabasePhysicalHold(
     ProcessLaunchDeadline deadline,
     string registrationLogin, string expectedMachine, string expectedInstance, int readTimeoutSeconds,
     Func<CancellationToken, Task<DbConnection>> openTargetReader,
-    Func<CancellationToken, Task<DbConnection>> openRegistrationReader,
+    Func<bool, CancellationToken, Task<DbConnection>> openRegistrationReader,
     Func<CancellationToken, Task> demandCurrentClaim,
     Func<CancellationToken, Task> demandPairedAbsence,
     Func<CancellationToken, Task> demandRacAbsence,
@@ -53,7 +53,13 @@ internal sealed class PreparedDatabasePhysicalHold(
         if (!ReferenceEquals(plan, requested) || !ReferenceEquals(deadline, launchDeadline) ||
             Interlocked.Exchange(ref dispatched, 1) != 0) throw Rejected();
         await DemandCurrentAsync(ct).ConfigureAwait(false);
-        expectedSid = await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, registrationLogin, deadline, ct).ConfigureAwait(false);
+        byte[] authenticatedSid;
+        await using (var master = await openRegistrationReader(true, ct).ConfigureAwait(false))
+            authenticatedSid = await SqlPreparedRegistrationRights.PreflightAsync(master, registrationLogin,
+                readTimeoutSeconds, ct).ConfigureAwait(false);
+        await DemandCurrentAsync(ct).ConfigureAwait(false);
+        expectedSid = await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, registrationLogin,
+            authenticatedSid, deadline, ct).ConfigureAwait(false);
         var result = await ObserveAsync(Guid.NewGuid(), ct).ConfigureAwait(false);
         if (result.Evidence.PreparationMarker != marker || !plan.MatchesFileLayout(result.Files)) throw Rejected();
         await DemandCurrentAsync(ct).ConfigureAwait(false);
@@ -114,7 +120,7 @@ internal sealed class PreparedDatabasePhysicalHold(
     private async Task DemandRightsAsync(CancellationToken ct)
     {
         var sid = expectedSid ?? throw Rejected();
-        await using (var connection = await openRegistrationReader(ct).ConfigureAwait(false))
+        await using (var connection = await openRegistrationReader(false, ct).ConfigureAwait(false))
             await SqlPreparedRegistrationRights.DemandAsync(connection, plan.DatabaseName, databaseId,
                 registrationLogin, sid, readTimeoutSeconds, ct).ConfigureAwait(false);
     }
