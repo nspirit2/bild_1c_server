@@ -73,19 +73,28 @@ public sealed class SqlPreparedRegistrationContainerTests
         var duplicate = await Assert.ThrowsAsync<SqlException>(() => create.ExecuteNonQueryAsync());
         Assert.Equal(51000, duplicate.Number);
         Assert.Contains("target already exists", duplicate.Message);
-        command.CommandText = $"""
-            SELECT @@SPID, database_id, database_guid, family_guid, recovery_fork_guid
-            FROM sys.database_recovery_status WHERE database_id=DB_ID(N'{name}');
-            """;
-        await using var mapping = master.CreateCommand();
-        await using (var row = await command.ExecuteReaderAsync())
+        var binding = new SqlPreparedDatabaseBinding(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            plan.ReservationId, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()), plan.ReservedBytes);
+        var observer = new SqlConnectionStringBuilder(cs.ConnectionString) { InitialCatalog = name };
+        async Task<SqlPreparedDatabaseEvidence> Observe(SqlPreparedDatabaseEvidence? original = null)
         {
-            Assert.True(await row.ReadAsync());
-            Assert.Equal(spid, Convert.ToInt32(row.GetValue(0)));
-            SqlPreparedRegistrationUserBatch.Bind(mapping, plan, spid, row.GetInt32(1),
-                new(row.GetGuid(2), row.GetGuid(3), row.GetGuid(4)), marker, login, pinnedSid);
-            Assert.False(await row.ReadAsync());
+            await using var independent = new SqlConnection(observer.ConnectionString);
+            await independent.OpenAsync();
+            Assert.NotEqual(spid, independent.ServerProcessId);
+            var readId = Guid.NewGuid();
+            var (evidence, files) = await SqlPreparedDatabaseReadback.ReadAsync(independent, binding, plan,
+                readId, container[..12], "MSSQLSERVER", 15, default);
+            Assert.Equal(readId, evidence.ReadId);
+            Assert.Equal(marker, evidence.PreparationMarker);
+            Assert.True(plan.MatchesFileLayout(files));
+            if (original is not null)
+                Assert.True(SqlPreparedDatabaseContinuity.Matches(binding, plan, original, evidence, files));
+            return evidence;
         }
+        var created = await Observe();
+        await using var mapping = master.CreateCommand();
+        SqlPreparedRegistrationUserBatch.Bind(mapping, plan, spid, created.Database.DatabaseId,
+            created.Recovery, marker, login, pinnedSid);
         var sidPin = mapping.Parameters["@expectedSid"];
         var markerPin = mapping.Parameters["@preparationMarker"];
         sidPin.Value = Guid.NewGuid().ToByteArray();
@@ -125,6 +134,7 @@ public sealed class SqlPreparedRegistrationContainerTests
             throw new InvalidOperationException($"MappingSqlFailure:{error.Number}:{error.LineNumber}:{error.State}");
         }
         await Reject("already mapped");
+        var mapped = await Observe(created);
         cs.InitialCatalog = name;
         cs.UserID = login;
         cs.Password = password;
@@ -145,8 +155,12 @@ public sealed class SqlPreparedRegistrationContainerTests
             for (var i = 2; i < 6; i++) Assert.Equal(0, row.GetInt32(i));
         }
         var databaseId = (int)mapping.Parameters["@databaseId"].Value;
-        Task Check(byte[] expected) => SqlPreparedRegistrationRights.DemandAsync(restricted, name, databaseId,
-            login, expected, 15, default);
+        async Task Check(byte[] expected)
+        {
+            await using var fresh = new SqlConnection(cs.ConnectionString);
+            await fresh.OpenAsync();
+            await SqlPreparedRegistrationRights.DemandAsync(fresh, name, databaseId, login, expected, 15, default);
+        }
         try { await Check(sid); }
         catch (SqlException error)
         {
@@ -156,7 +170,10 @@ public sealed class SqlPreparedRegistrationContainerTests
         Assert.Equal(21, mismatch.State);
         probe.CommandText = "CREATE TABLE [bs_rac].[mapping_probe] (Id int NOT NULL);";
         await probe.ExecuteNonQueryAsync();
-        await Check(sid);
+        await restricted.CloseAsync();
+        await Check(pinnedSid);
+        var after = await Observe(created);
+        Assert.NotEqual(mapped.ReadId, after.ReadId);
         command.CommandText = $"USE [{name}]; GRANT CREATE SCHEMA TO [bs_rac_user]; USE [master];";
         await command.ExecuteNonQueryAsync();
         var excess = await Assert.ThrowsAsync<SqlException>(() => Check(sid));
