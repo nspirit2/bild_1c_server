@@ -161,6 +161,27 @@ public sealed class SqlTargetObservationReceiptTests
         Assert.Equal(baseline, await LifecycleAsync(sql));
     }
 
+    [SqlServerFact]
+    public async Task Observation_closure_rejects_receipt_that_predates_assignment()
+    {
+        await using var sql = await SqlServerTestDatabase.CreateAsync();
+        var seed = await PrepareAsync(sql, stageOnly: true);
+        await using var db = sql.NewContext();
+        var requestedAt = await db.TargetObservations.AsNoTracking()
+            .Where(x => x.ObservationRequestId == seed.Assignment.ObservationRequestId)
+            .Select(x => x.RequestedAt).SingleAsync(Ct);
+        // Historical receipt ingestion is intentionally more permissive than settlement.
+        var report = Report(seed) with { ObservedAt = requestedAt.AddMinutes(-1) };
+        await SubmitAsync(sql, seed, report);
+        var baseline = await LifecycleAsync(sql);
+        var error = await Assert.ThrowsAsync<RequestRejectedException>(() =>
+            new SqlObservationClosures(db, enabled: true).CloseAsync(seed.Owner,
+                seed.Order.EnvironmentId, seed.Assignment.RestoreIntentId, report.ReceiptId, Ct));
+        Assert.Equal((409, "ObservationClosureMismatch"), (error.StatusCode, error.Code));
+        Assert.False(await db.ObservationClosures.AnyAsync(Ct));
+        Assert.Equal(baseline, await LifecycleAsync(sql));
+    }
+
     private static ReportTargetObservation Report(Seed seed) => new(Guid.NewGuid(), seed.Assignment,
         Guid.NewGuid(), Guid.NewGuid(), TargetObservationOutcome.BothObservedAbsent,
         new DateTimeOffset(2026, 11, 3, 9, 30, 0, TimeSpan.Zero).AddTicks(1234567));
