@@ -33,6 +33,13 @@ internal static class SqlPreparedDatabaseCreationBatch
                 THROW 51000, 'Prepared database target already exists.', 1;
             {DemandChainingOff}
             IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) <> 1
+                OR NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'public' AND type = 'R')
+                OR EXISTS (
+                    SELECT 1 FROM sys.server_permissions AS p
+                    JOIN sys.server_principals AS r ON r.principal_id = p.grantee_principal_id
+                    WHERE r.name = N'public' AND r.type = 'R' AND p.state <> 'D'
+                      AND NOT (p.state = 'G' AND ((p.class = 105 AND p.permission_name = N'CONNECT')
+                          OR (p.class = 100 AND p.permission_name = N'VIEW ANY DATABASE'))))
                 OR NOT EXISTS (
                     SELECT 1 FROM sys.sql_logins AS l
                     WHERE l.name COLLATE Latin1_General_100_BIN2 = @registrationLogin
