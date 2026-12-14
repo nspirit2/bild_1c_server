@@ -27,7 +27,7 @@ public sealed class PreparedDatabaseAttemptTests
         Assert.False(recipe.Executable);
         Assert.DoesNotContain(recipe.Command.Arguments, a => a.Value == "--create-database");
         Assert.Contains(recipe.Command.Arguments, a => a.Value == "--scheduled-jobs-deny=on");
-        Assert.Equal(new[] { "begin", "paired-absence", "create", "rac-absence", "observe", "register", "observe", "dispose" },
+        Assert.Equal(new[] { "begin", "paired-absence", "create", "rac-absence", "observe", "rights-before", "register", "rights-after", "observe", "dispose" },
             attempt.Events.Where(e => e != "current"));
         var createIndex = attempt.Events.IndexOf("create");
         var registerIndex = attempt.Events.IndexOf("register");
@@ -47,6 +47,37 @@ public sealed class PreparedDatabaseAttemptTests
         Assert.Equal(1, attempt.CreateCalls);
         Assert.Equal(registrations, attempt.RegisterCalls);
         AssertDisposedOnce(attempt);
+    }
+
+    [Theory]
+    [InlineData("rights-before", 0)]
+    [InlineData("rights-after", 1)]
+    public async Task Failed_rights_check_suppresses_ack_and_never_retries(string failure, int registrations)
+    {
+        var attempt = new Attempt { FailAt = failure };
+        Assert.Null(await attempt.RunAsync());
+        Assert.Equal(1, attempt.CreateCalls);
+        Assert.Equal(registrations, attempt.RegisterCalls);
+        Assert.Equal(1, attempt.Events.Count(e => e == "observe"));
+        Assert.Equal(failure, attempt.Events[^2]);
+        AssertDisposedOnce(attempt);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    public async Task Cancellation_during_rights_probe_blocks_launch_or_ack(int cancelAt, int registrations)
+    {
+        using var cts = new CancellationTokenSource();
+        int checks = 0, calls = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PreparedDatabasePhysicalHold.WithRightsChecksAsync(
+            _ => Task.CompletedTask, _ =>
+            {
+                if (++checks == cancelAt) cts.Cancel();
+                return Task.CompletedTask;
+            }, _ => { calls++; return Task.FromResult(Guid.NewGuid()); }, cts.Token));
+        Assert.Equal(cancelAt, checks);
+        Assert.Equal(registrations, calls);
     }
 
     [Fact]
@@ -217,11 +248,20 @@ public sealed class PreparedDatabaseAttemptTests
 
         public Task<Guid> RegisterOnceAsync(RacInfobaseCreationCommandRecipe recipe, ProcessLaunchDeadline deadline, CancellationToken ct)
         {
-            Events.Add("register");
-            RegisterCalls++;
-            RegisteredRecipe = recipe;
-            RegisterDeadline = deadline;
-            return FailAt == "register" ? Task.FromException<Guid>(new TimeoutException()) : Task.FromResult(Acknowledgement);
+            Task Rights(CancellationToken token)
+            {
+                var stage = RegisterCalls == 0 ? "rights-before" : "rights-after";
+                Events.Add(stage);
+                return FailAt == stage ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask;
+            }
+            return PreparedDatabasePhysicalHold.WithRightsChecksAsync(DemandCurrentAsync, Rights, _ =>
+            {
+                Events.Add("register");
+                RegisterCalls++;
+                RegisteredRecipe = recipe;
+                RegisterDeadline = deadline;
+                return FailAt == "register" ? Task.FromException<Guid>(new TimeoutException()) : Task.FromResult(Acknowledgement);
+            }, ct);
         }
 
         public ValueTask DisposeAsync()

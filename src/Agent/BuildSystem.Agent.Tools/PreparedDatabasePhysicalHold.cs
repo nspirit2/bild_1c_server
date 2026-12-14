@@ -81,13 +81,32 @@ internal sealed class PreparedDatabasePhysicalHold(
         if (Volatile.Read(ref dispatched) != 2 || !ReferenceEquals(deadline, launchDeadline) ||
             recipe.Scope != binding.Scope || recipe.CreatesDatabase ||
             Interlocked.Exchange(ref registered, 1) != 0) throw Rejected();
-        await DemandCurrentAsync(ct).ConfigureAwait(false);
-        await DemandRightsAsync(ct).ConfigureAwait(false);
-        var result = await rac.RegisterPreparedAsync(recipe, deadline, ct).ConfigureAwait(false);
-        await DemandCurrentAsync(ct).ConfigureAwait(false);
-        await DemandRightsAsync(ct).ConfigureAwait(false);
-        return result.Kind == RacInfobaseCreationOutcomeKind.AcknowledgementObserved && result.Scope == binding.Scope &&
-            result.ReportedInfobaseId is { } id && id != Guid.Empty ? id : throw Rejected();
+        return await WithRightsChecksAsync(DemandCurrentAsync, DemandRightsAsync, async token =>
+        {
+            var result = await rac.RegisterPreparedAsync(recipe, deadline, token).ConfigureAwait(false);
+            return result.Kind == RacInfobaseCreationOutcomeKind.AcknowledgementObserved && result.Scope == binding.Scope &&
+                result.ReportedInfobaseId is { } id ? id : Guid.Empty;
+        }, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<Guid> WithRightsChecksAsync(Func<CancellationToken, Task> current,
+        Func<CancellationToken, Task> rights, Func<CancellationToken, Task<Guid>> register, CancellationToken ct)
+    {
+        async Task VerifyAsync()
+        {
+            ct.ThrowIfCancellationRequested();
+            await current(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            await rights(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            await current(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+
+        await VerifyAsync().ConfigureAwait(false);
+        var acknowledgement = await register(ct).ConfigureAwait(false);
+        await VerifyAsync().ConfigureAwait(false);
+        return acknowledgement != Guid.Empty ? acknowledgement : throw Rejected();
     }
 
     private async Task DemandRightsAsync(CancellationToken ct)
@@ -96,7 +115,6 @@ internal sealed class PreparedDatabasePhysicalHold(
         await using (var connection = await openRegistrationReader(ct).ConfigureAwait(false))
             await SqlPreparedRegistrationRights.DemandAsync(connection, plan.DatabaseName, databaseId,
                 registrationLogin, sid, readTimeoutSeconds, ct).ConfigureAwait(false);
-        await DemandCurrentAsync(ct).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
