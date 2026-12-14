@@ -110,15 +110,18 @@ public sealed class PreparedSqlCreationHostCommandTests
     }
 
     [Theory]
-    [InlineData("true", null)]
-    [InlineData("true", "false")]
-    [InlineData("false", "true")]
-    public async Task Both_prepared_gates_are_required_before_opening_journal(string creation, string? mapping)
+    [InlineData("true", null, "true")]
+    [InlineData("true", "false", "true")]
+    [InlineData("false", "true", "true")]
+    [InlineData("true", "true", null)]
+    [InlineData("true", "true", "false")]
+    public async Task All_prepared_gates_are_required_before_opening_journal(string creation, string? mapping, string? owner)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Agent:PreparedSqlCreation:Enabled"] = creation,
             ["Agent:PreparedSqlMappingEnabled"] = mapping,
+            ["Agent:PreparedSqlDbOwnerConfirmed"] = owner,
         }).Build();
         using var output = new StringWriter();
         Assert.Equal(3, await PreparedSqlCreationHostCommand.RunAsync(Guid.NewGuid(), config, output, new(true)));

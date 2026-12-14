@@ -19,7 +19,7 @@ public sealed class SqlPreparedRegistrationContainerTests
     }
 
     [ContainerFact]
-    public async Task Maps_only_fresh_database_and_denies_owner_rights()
+    public async Task Maps_db_owner_only_in_fresh_database_and_detects_role_loss()
     {
         Assert.Equal("true", Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
         Assert.Equal("true", Environment.GetEnvironmentVariable("BUILDSYSTEM_TEST_SQL_ALLOW_CREATE"));
@@ -138,22 +138,26 @@ public sealed class SqlPreparedRegistrationContainerTests
         cs.InitialCatalog = name;
         cs.UserID = login;
         cs.Password = password;
-        await using var restricted = new SqlConnection(cs.ConnectionString);
-        await restricted.OpenAsync();
-        await using var probe = restricted.CreateCommand();
-        probe.CommandText = """
-            SELECT USER_NAME(), SCHEMA_NAME(), IS_MEMBER('db_owner'),
-                HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','ALTER'),
-                HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CONTROL'),
-                HAS_PERMS_BY_NAME(N'dbo','SCHEMA','ALTER');
-            """;
-        await using (var row = await probe.ExecuteReaderAsync())
+        static async Task AssertProfile(SqlConnection connection)
         {
+            await using var probe = connection.CreateCommand();
+            probe.CommandText = """
+                SELECT USER_NAME(), SCHEMA_NAME(), IS_MEMBER('db_owner'), IS_SRVROLEMEMBER('sysadmin'),
+                    CASE WHEN EXISTS (SELECT 1 FROM sys.database_role_members
+                        WHERE role_principal_id = DATABASE_PRINCIPAL_ID(N'db_owner')
+                          AND member_principal_id = USER_ID()) THEN 1 ELSE 0 END;
+                """;
+            await using var row = await probe.ExecuteReaderAsync();
             Assert.True(await row.ReadAsync());
             Assert.Equal("bs_rac_user", row.GetString(0));
-            Assert.Equal("bs_rac", row.GetString(1));
-            for (var i = 2; i < 6; i++) Assert.Equal(0, row.GetInt32(i));
+            Assert.Equal("dbo", row.GetString(1));
+            Assert.Equal(1, row.GetInt32(2));
+            Assert.Equal(0, row.GetInt32(3));
+            Assert.Equal(1, row.GetInt32(4));
         }
+        await using var registration = new SqlConnection(cs.ConnectionString);
+        await registration.OpenAsync();
+        await AssertProfile(registration);
         var databaseId = (int)mapping.Parameters["@databaseId"].Value;
         async Task Check(byte[] expected)
         {
@@ -167,17 +171,24 @@ public sealed class SqlPreparedRegistrationContainerTests
             throw new InvalidOperationException($"MappingSqlFailure:{error.Number}:{error.LineNumber}:{error.State}");
         }
         var mismatch = await Assert.ThrowsAsync<SqlException>(() => Check(Guid.NewGuid().ToByteArray()));
+        Assert.Equal(51000, mismatch.Number);
         Assert.Equal(21, mismatch.State);
-        probe.CommandText = "CREATE TABLE [bs_rac].[mapping_probe] (Id int NOT NULL);";
-        await probe.ExecuteNonQueryAsync();
-        await restricted.CloseAsync();
+        await using (var probe = registration.CreateCommand())
+        {
+            probe.CommandText = "CREATE TABLE [dbo].[mapping_probe] (Id int NOT NULL);";
+            await probe.ExecuteNonQueryAsync();
+        }
+        await registration.CloseAsync();
+        await registration.OpenAsync();
+        await AssertProfile(registration);
+        await registration.CloseAsync();
         await Check(pinnedSid);
         var after = await Observe(created);
         Assert.NotEqual(mapped.ReadId, after.ReadId);
-        command.CommandText = $"USE [{name}]; GRANT CREATE SCHEMA TO [bs_rac_user]; USE [master];";
+        command.CommandText = $"USE [{name}]; ALTER ROLE [db_owner] DROP MEMBER [bs_rac_user]; USE [master];";
         await command.ExecuteNonQueryAsync();
-        var excess = await Assert.ThrowsAsync<SqlException>(() => Check(sid));
-        Assert.Equal(51000, excess.Number);
-        Assert.Equal(22, excess.State);
+        var missingRole = await Assert.ThrowsAsync<SqlException>(() => Check(pinnedSid));
+        Assert.Equal(51000, missingRole.Number);
+        Assert.Equal(22, missingRole.State);
     }
 }

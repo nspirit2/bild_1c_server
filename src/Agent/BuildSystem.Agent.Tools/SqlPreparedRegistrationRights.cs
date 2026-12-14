@@ -17,24 +17,20 @@ internal static class SqlPreparedRegistrationRights
           OR ISNULL(SUSER_SID(), 0x) <> @sid
           OR NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE principal_id = USER_ID()
               AND name = N'bs_rac_user' AND sid = @sid AND type = 'S' AND authentication_type = 1
-              AND default_schema_name = N'bs_rac')
-          OR NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'bs_rac' AND principal_id = USER_ID())
+              AND default_schema_name = N'dbo')
+          OR NOT EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND owner_sid <> @sid
+              AND is_trustworthy_on = 0 AND is_db_chaining_on = 0)
           THROW 51000, 'Prepared registration principal mismatch.', 21;
 
         IF ISNULL(IS_SRVROLEMEMBER('sysadmin'), 1) <> 0
-          OR ISNULL(IS_MEMBER('db_owner'), 1) <> 0
+          OR ISNULL(IS_MEMBER('db_owner'), 0) <> 1
+          OR NOT EXISTS (SELECT 1 FROM sys.database_role_members m
+              JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+              WHERE r.name = N'db_owner' AND r.is_fixed_role = 1 AND m.member_principal_id = USER_ID())
           OR EXISTS (SELECT 1 FROM sys.fn_my_permissions(NULL, 'SERVER')
                      WHERE permission_name NOT IN ('CONNECT SQL', 'VIEW ANY DATABASE'))
-          OR EXISTS (SELECT 1 FROM sys.fn_my_permissions(NULL, 'DATABASE')
-                     WHERE permission_name NOT IN ('CONNECT', 'CREATE TABLE', 'CREATE VIEW', 'CREATE PROCEDURE',
-                         'CREATE FUNCTION', 'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION', 'VIEW ANY COLUMN MASTER KEY DEFINITION'))
-          OR (SELECT COUNT(*) FROM sys.fn_my_permissions(NULL, 'DATABASE')
-              WHERE permission_name IN ('CONNECT', 'CREATE TABLE', 'CREATE VIEW', 'CREATE PROCEDURE', 'CREATE FUNCTION')) <> 5
-          OR ISNULL(HAS_PERMS_BY_NAME(N'bs_rac', 'SCHEMA', 'ALTER'), 0) <> 1
-          OR ISNULL(HAS_PERMS_BY_NAME(N'dbo', 'USER', 'IMPERSONATE'), 1) <> 0
-          OR EXISTS (SELECT 1 FROM sys.schemas s CROSS APPLY sys.fn_my_permissions(QUOTENAME(s.name), 'SCHEMA') p
-                     WHERE s.name <> N'bs_rac' AND p.permission_name IN ('ALTER', 'CONTROL', 'TAKE OWNERSHIP',
-                           'INSERT', 'UPDATE', 'DELETE', 'EXECUTE'))
+          OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CREATE TABLE'), 0) <> 1
+          OR ISNULL(HAS_PERMS_BY_NAME(N'dbo', 'SCHEMA', 'ALTER'), 0) <> 1
           THROW 51000, 'Prepared registration rights mismatch.', 22;
         SELECT CONVERT(int, 1);
         """;

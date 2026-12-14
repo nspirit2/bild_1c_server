@@ -30,7 +30,7 @@ public sealed class SqlPreparedRegistrationUserBatchTests
     }
 
     [Fact]
-    public void Mapping_requires_session_identity_marker_and_budget_before_granting_local_permissions()
+    public void Mapping_requires_session_identity_marker_and_budget_before_adding_db_owner()
     {
         var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 32L * 1024 * 1024);
         var sql = SqlPreparedRegistrationUserBatch.Build(plan);
@@ -46,11 +46,13 @@ public sealed class SqlPreparedRegistrationUserBatchTests
             "file_id = 1 AND type = 0 AND max_size = 3072",
             "file_id = 2 AND type = 1 AND max_size = 1024",
             "name = N'bs_rac_user' OR sid = @expectedSid",
+            "CREATE USER [bs_rac_user] FOR LOGIN ",
             "QUOTENAME(@registrationLogin)",
+            "WITH DEFAULT_SCHEMA = [dbo];",
             "EXEC sys.sp_executesql @mapping;",
             "authentication_type = 1 AND sid = @expectedSid",
-            "CREATE SCHEMA [bs_rac] AUTHORIZATION [bs_rac_user];",
-            "GRANT CONNECT, CREATE TABLE, CREATE VIEW, CREATE PROCEDURE, CREATE FUNCTION TO [bs_rac_user];",
+            "ALTER ROLE [db_owner] ADD MEMBER [bs_rac_user];",
+            "sys.database_role_members",
             "COMMIT TRANSACTION;",
             "IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;",
         ];
@@ -61,7 +63,7 @@ public sealed class SqlPreparedRegistrationUserBatchTests
             Assert.True(next >= 0, $"Missing or out-of-order fragment: {fragment}");
             offset = next + fragment.Length;
         }
-        foreach (var prohibited in new[] { "ALTER DATABASE", "CREATE LOGIN", "ALTER LOGIN", "ALTER ROLE", "db_owner", "GRANT CONTROL", "WITH GRANT OPTION" })
+        foreach (var prohibited in new[] { "ALTER DATABASE", "CREATE LOGIN", "ALTER LOGIN", "ALTER SERVER ROLE", "CREATE SCHEMA", "[bs_rac]", "GRANT " })
             Assert.DoesNotContain(prohibited, sql, StringComparison.OrdinalIgnoreCase);
     }
 }

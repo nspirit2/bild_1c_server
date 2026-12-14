@@ -78,18 +78,20 @@ internal static class SqlPreparedRegistrationUserBatch
                           OR (file_id = 2 AND type = 1 AND max_size = {plan.LogMaxMiB * 128}))) <> 2
                     THROW 51000, 'Prepared registration file mismatch.', 1;
                 IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'bs_rac_user' OR sid = @expectedSid)
-                    OR SCHEMA_ID(N'bs_rac') IS NOT NULL
                     THROW 51000, 'Prepared registration already mapped.', 1;
                 DECLARE @mapping nvarchar(max) = N'CREATE USER [bs_rac_user] FOR LOGIN ' + QUOTENAME(@registrationLogin)
-                    + N' WITH DEFAULT_SCHEMA = [bs_rac];';
+                    + N' WITH DEFAULT_SCHEMA = [dbo];';
                 EXEC sys.sp_executesql @mapping;
                 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'bs_rac_user'
-                    AND type = 'S' AND authentication_type = 1 AND sid = @expectedSid AND default_schema_name = N'bs_rac')
+                    AND type = 'S' AND authentication_type = 1 AND sid = @expectedSid AND default_schema_name = N'dbo')
                     THROW 51000, 'Prepared registration SID mismatch.', 1;
-                EXEC sys.sp_executesql N'CREATE SCHEMA [bs_rac] AUTHORIZATION [bs_rac_user];';
-                GRANT CONNECT, CREATE TABLE, CREATE VIEW, CREATE PROCEDURE, CREATE FUNCTION TO [bs_rac_user];
-                IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'bs_rac' AND principal_id = USER_ID(N'bs_rac_user'))
-                    THROW 51000, 'Prepared registration schema mismatch.', 1;
+                ALTER ROLE [db_owner] ADD MEMBER [bs_rac_user];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_role_members m
+                    JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+                    JOIN sys.database_principals u ON u.principal_id = m.member_principal_id
+                    WHERE r.name = N'db_owner' AND r.is_fixed_role = 1
+                      AND u.name = N'bs_rac_user' AND u.sid = @expectedSid)
+                    THROW 51000, 'Prepared registration role mismatch.', 1;
                 COMMIT TRANSACTION;
             END TRY
             BEGIN CATCH

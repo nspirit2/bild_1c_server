@@ -58,7 +58,9 @@ internal static class PreparedSqlCreationHostCommand
         int code;
         try
         {
-            if (!configuration.GetValue<bool>("Agent:PreparedSqlMappingEnabled"))
+            // Never elevate an existing schema-only deployment just by updating the agent.
+            if (!configuration.GetValue<bool>("Agent:PreparedSqlMappingEnabled") ||
+                !configuration.GetValue<bool>("Agent:PreparedSqlDbOwnerConfirmed"))
                 return await EmitAsync(output, "PreparedSqlCreationDisabled", 3);
             var options = TargetCreationOneShotHostOptions.BindSection(configuration, Section);
             if (!options.Enabled)
