@@ -45,6 +45,37 @@ public sealed class SqlPreparedRegistrationContainerTests
         command.CommandText = $"SELECT SUSER_SID(N'{login}')";
         var sid = Assert.IsType<byte[]>(await command.ExecuteScalarAsync());
         Assert.Equal(16, sid.Length);
+        // Pre-existing sibling with the same naming convention, only in the disposable service.
+        var sibling = $"bs_test_{Guid.NewGuid():N}";
+        var sentinel = Guid.NewGuid();
+        command.CommandText = $"CREATE DATABASE [{sibling}];";
+        await command.ExecuteNonQueryAsync();
+        command.CommandText = $"""
+            CREATE TABLE [{sibling}].dbo.control_row (Id uniqueidentifier NOT NULL PRIMARY KEY);
+            INSERT INTO [{sibling}].dbo.control_row VALUES ('{sentinel:D}');
+            SELECT database_guid FROM sys.database_recovery_status WHERE database_id = DB_ID(N'{sibling}');
+            """;
+        var siblingGuid = Assert.IsType<Guid>(await command.ExecuteScalarAsync());
+        async Task AssertSiblingIntact()
+        {
+            await using var verify = master.CreateCommand();
+            verify.CommandText = $"""
+                SELECT r.database_guid, c.Id,
+                    (SELECT COUNT(*) FROM [{sibling}].sys.database_principals WHERE sid = @sid OR name = N'bs_rac_user'),
+                    (SELECT COUNT(*) FROM model.sys.database_principals WHERE sid = @sid OR name = N'bs_rac_user')
+                FROM sys.database_recovery_status r CROSS JOIN [{sibling}].dbo.control_row c
+                WHERE r.database_id = DB_ID(N'{sibling}');
+                """;
+            verify.Parameters.Add("@sid", SqlDbType.VarBinary, 16).Value = sid;
+            await using var row = await verify.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync());
+            Assert.Equal(siblingGuid, row.GetGuid(0));
+            Assert.Equal(sentinel, row.GetGuid(1));
+            Assert.Equal(0, row.GetInt32(2));
+            Assert.Equal(0, row.GetInt32(3));
+            Assert.False(await row.ReadAsync());
+        }
+        await AssertSiblingIntact();
         command.CommandText = $"""
             DECLARE @rc int;
             EXEC @rc=sys.sp_getapplock @Resource=N'BuildSystem:target-creation:{name}', @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=0;
@@ -138,15 +169,17 @@ public sealed class SqlPreparedRegistrationContainerTests
         cs.InitialCatalog = name;
         cs.UserID = login;
         cs.Password = password;
-        static async Task AssertProfile(SqlConnection connection)
+        async Task AssertProfile(SqlConnection connection)
         {
             await using var probe = connection.CreateCommand();
             probe.CommandText = """
                 SELECT USER_NAME(), SCHEMA_NAME(), IS_MEMBER('db_owner'), IS_SRVROLEMEMBER('sysadmin'),
                     CASE WHEN EXISTS (SELECT 1 FROM sys.database_role_members
                         WHERE role_principal_id = DATABASE_PRINCIPAL_ID(N'db_owner')
-                          AND member_principal_id = USER_ID()) THEN 1 ELSE 0 END;
+                          AND member_principal_id = USER_ID()) THEN 1 ELSE 0 END,
+                    HAS_DBACCESS(@sibling);
                 """;
+            probe.Parameters.Add("@sibling", SqlDbType.NVarChar, 128).Value = sibling;
             await using var row = await probe.ExecuteReaderAsync();
             Assert.True(await row.ReadAsync());
             Assert.Equal("bs_rac_user", row.GetString(0));
@@ -154,6 +187,7 @@ public sealed class SqlPreparedRegistrationContainerTests
             Assert.Equal(1, row.GetInt32(2));
             Assert.Equal(0, row.GetInt32(3));
             Assert.Equal(1, row.GetInt32(4));
+            Assert.Equal(0, row.GetInt32(5));
         }
         await using var registration = new SqlConnection(cs.ConnectionString);
         await registration.OpenAsync();
@@ -185,6 +219,7 @@ public sealed class SqlPreparedRegistrationContainerTests
         await Check(pinnedSid);
         var after = await Observe(created);
         Assert.NotEqual(mapped.ReadId, after.ReadId);
+        await AssertSiblingIntact();
         command.CommandText = $"USE [{name}]; ALTER ROLE [db_owner] DROP MEMBER [bs_rac_user]; USE [master];";
         await command.ExecuteNonQueryAsync();
         var missingRole = await Assert.ThrowsAsync<SqlException>(() => Check(pinnedSid));
