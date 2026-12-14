@@ -32,6 +32,18 @@ internal static class SqlPreparedDatabaseCreationBatch
             IF EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{name}')
                 THROW 51000, 'Prepared database target already exists.', 1;
             {DemandChainingOff}
+            IF ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) <> 1
+                OR NOT EXISTS (
+                    SELECT 1 FROM sys.sql_logins AS l
+                    WHERE l.name COLLATE Latin1_General_100_BIN2 = @registrationLogin
+                      AND DATALENGTH(l.name) = DATALENGTH(@registrationLogin)
+                      AND l.sid <> 0x01 AND l.is_disabled = 0 AND l.is_policy_checked = 1
+                      AND NOT EXISTS (SELECT 1 FROM sys.server_role_members AS m WHERE m.member_principal_id = l.principal_id)
+                      AND EXISTS (SELECT 1 FROM sys.server_permissions AS p WHERE p.grantee_principal_id = l.principal_id
+                          AND p.class = 100 AND p.permission_name = N'CONNECT SQL' AND p.state = 'G')
+                      AND NOT EXISTS (SELECT 1 FROM sys.server_permissions AS p WHERE p.grantee_principal_id = l.principal_id
+                          AND (p.class <> 100 OR p.permission_name <> N'CONNECT SQL' OR p.state <> 'G')))
+                THROW 51000, 'Prepared registration login not admitted.', 1;
             IF (SELECT COUNT(*) FROM sys.master_files WHERE database_id = 3) <> 2
                 OR NOT EXISTS (SELECT 1 FROM sys.master_files WHERE database_id = 3 AND file_id = 1
                     AND type = 0 AND size BETWEEN 1 AND {plan.InitialSizeMiB * 128})

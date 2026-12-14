@@ -365,7 +365,9 @@ public sealed class SqlTargetNamespaceGuardTests
             scope.ReservationId, Guid.NewGuid(), Guid.NewGuid(), scope.CanonicalSqlServerId, scope.EndpointMappingId), plan.ReservedBytes);
         var marker = Guid.NewGuid();
         var deadline = new ProcessLaunchDeadline(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1));
-        Task Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, deadline, default);
+        const string login = "test_registration_01";
+        Task Create(SqlPreparedDatabaseBinding request) => lease.CreatePreparedDatabaseOnceAsync(request, plan, marker, login, deadline, default);
+        await Unavailable(() => lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, "", deadline, default));
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { AttemptId = Guid.NewGuid() } }));
         await Unavailable(() => Create(binding with { Scope = binding.Scope with { EndpointMappingId = Guid.NewGuid() } }));
         Assert.Empty(connection.Writes);
@@ -379,7 +381,9 @@ public sealed class SqlTargetNamespaceGuardTests
         Assert.Contains("APPLOCK_MODE", command.CommandText);
         Assert.Collection(command.Parameters.Cast<DbParameter>(),
             p => { Assert.Equal("@expectedSpid", p.ParameterName); Assert.Equal(DbType.Int32, p.DbType); Assert.Equal(51, p.Value); },
-            p => { Assert.Equal("@preparationMarker", p.ParameterName); Assert.Equal(DbType.Guid, p.DbType); Assert.Equal(marker, p.Value); });
+            p => { Assert.Equal("@preparationMarker", p.ParameterName); Assert.Equal(DbType.Guid, p.DbType); Assert.Equal(marker, p.Value); },
+            p => { Assert.Equal("@registrationLogin", p.ParameterName); Assert.Equal(DbType.String, p.DbType); Assert.Equal(login, p.Value); });
+        Assert.DoesNotContain(login, command.CommandText);
     }
 
     private sealed class FakeConnection(DataTable[] results) : DbConnection

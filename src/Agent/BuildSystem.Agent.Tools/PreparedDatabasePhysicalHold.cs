@@ -12,7 +12,7 @@ internal sealed class PreparedDatabasePhysicalHold(
     SqlTargetNamespaceLease lease,
     RacInfobaseCreationInvocation rac,
     ProcessLaunchDeadline deadline,
-    string expectedMachine, string expectedInstance, int readTimeoutSeconds,
+    string registrationLogin, string expectedMachine, string expectedInstance, int readTimeoutSeconds,
     Func<CancellationToken, Task<DbConnection>> openTargetReader,
     Func<CancellationToken, Task> demandCurrentClaim,
     Func<CancellationToken, Task> demandPairedAbsence,
@@ -48,7 +48,7 @@ internal sealed class PreparedDatabasePhysicalHold(
         if (!ReferenceEquals(plan, requested) || !ReferenceEquals(deadline, launchDeadline) ||
             Interlocked.Exchange(ref dispatched, 1) != 0) throw Rejected();
         await DemandCurrentAsync(ct).ConfigureAwait(false);
-        await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, deadline, ct).ConfigureAwait(false);
+        await lease.CreatePreparedDatabaseOnceAsync(binding, plan, marker, registrationLogin, deadline, ct).ConfigureAwait(false);
         var result = await ObserveAsync(Guid.NewGuid(), ct).ConfigureAwait(false);
         if (result.Evidence.PreparationMarker != marker) throw Rejected();
         Volatile.Write(ref dispatched, 2);

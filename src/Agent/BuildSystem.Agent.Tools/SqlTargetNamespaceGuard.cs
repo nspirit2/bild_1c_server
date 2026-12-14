@@ -299,9 +299,10 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
     // Host-only write primitive. The host must have durably consumed a current prepared-mode
     // claim and verified paired absence before calling this method. No connection is exported.
     internal async Task CreatePreparedDatabaseOnceAsync(SqlPreparedDatabaseBinding binding,
-        SqlPreparedDatabaseCreationPlan plan, Guid marker, ProcessLaunchDeadline launchDeadline, CancellationToken ct)
+        SqlPreparedDatabaseCreationPlan plan, Guid marker, string registrationLogin, ProcessLaunchDeadline launchDeadline, CancellationToken ct)
     {
-        if (binding?.Scope is not { } scope || plan is null || launchDeadline is null || marker == Guid.Empty ||
+        if (string.IsNullOrWhiteSpace(registrationLogin) || registrationLogin.Length > 128 ||
+            binding?.Scope is not { } scope || plan is null || launchDeadline is null || marker == Guid.Empty ||
             binding.ReservedBytes != plan.ReservedBytes || plan.ReservationId != Scope.ReservationId ||
             scope.OperationId != Scope.OperationId || scope.AttemptId != Scope.AttemptId ||
             scope.ReservationId != Scope.ReservationId || scope.CanonicalSqlServerId != Scope.CanonicalSqlServerId ||
@@ -324,6 +325,7 @@ public sealed class SqlTargetNamespaceLease : IAsyncDisposable
                     command.CommandTimeout = deadline.CommandTimeout;
                     AddParameter("@expectedSpid", DbType.Int32, spid);
                     AddParameter("@preparationMarker", DbType.Guid, marker);
+                    AddParameter("@registrationLogin", DbType.String, registrationLogin);
                     deadline.Check();
                     launchDeadline.DemandNotExpired();
                     if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref failed) != 0)

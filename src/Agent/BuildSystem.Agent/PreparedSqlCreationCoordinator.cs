@@ -131,7 +131,7 @@ internal sealed class PreparedSqlCreationCoordinator(
             builder.Validate(scope, credentials);
             // Ownership is transferred to the kernel only after it asks for the hold. The outer
             // lease also disposes on pre-kernel failures. The lease's disposal is idempotent.
-            var hold = new PreparedDatabasePhysicalHold(binding, plan, lease, rac, deadline, machine, instance,
+            var hold = new PreparedDatabasePhysicalHold(binding, plan, lease, rac, deadline, credentials.SqlUser, machine, instance,
                 timeoutSeconds, openTargetReader, DemandLocal, demandPairedAbsence, demandRacAbsence, Reconcile);
             return await PreparedDatabaseAttempt.RunAsync(new SingleHold(hold), binding, plan, builder,
                 credentials, deadline, duration.Token).ConfigureAwait(false);
