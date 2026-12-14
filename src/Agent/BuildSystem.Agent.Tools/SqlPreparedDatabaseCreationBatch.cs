@@ -58,6 +58,19 @@ internal static class SqlPreparedDatabaseCreationBatch
                       AND NOT EXISTS (SELECT 1 FROM sys.server_permissions AS p WHERE p.grantee_principal_id = l.principal_id
                           AND (p.class <> 100 OR p.permission_name <> N'CONNECT SQL' OR p.state <> 'G')))
                 THROW 51000, 'Prepared registration login not admitted.', 1;
+            IF ISNULL(HAS_DBACCESS(N'model'), 0) <> 1
+                OR NOT EXISTS (SELECT 1 FROM sys.databases WHERE database_id = 3 AND state = 0
+                    AND is_trustworthy_on = 0 AND is_db_chaining_on = 0)
+                OR EXISTS (SELECT 1 FROM sys.databases WHERE owner_sid = @registrationSid)
+                OR EXISTS (SELECT 1 FROM model.sys.database_principals
+                    WHERE sid = @registrationSid OR name = N'bs_rac_user')
+                OR EXISTS (SELECT 1 FROM model.sys.database_permissions p
+                    JOIN model.sys.database_principals u ON u.principal_id = p.grantee_principal_id
+                    WHERE u.name = N'guest' AND p.class = 0 AND p.permission_name = N'CONNECT' AND p.state IN ('G','W'))
+                OR EXISTS (SELECT 1 FROM sys.server_trigger_events e
+                    JOIN sys.server_triggers t ON t.object_id = e.object_id
+                    WHERE e.type_desc = N'CREATE_DATABASE' AND t.is_disabled = 0)
+                THROW 51000, 'Prepared database isolation preflight failed.', 31;
             IF (SELECT COUNT(*) FROM sys.master_files WHERE database_id = 3) <> 2
                 OR NOT EXISTS (SELECT 1 FROM sys.master_files WHERE database_id = 3 AND file_id = 1
                     AND type = 0 AND size BETWEEN 1 AND {plan.InitialSizeMiB * 128})

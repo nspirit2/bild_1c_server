@@ -26,8 +26,11 @@ SELECT SYSUTCDATETIME() AS CheckedUtc, p.Enabled, p.IsolationVerified,
         WHERE r.name=N'public' AND r.type='R' AND g.state<>'D'
           AND NOT (g.state='G' AND ((g.class=105 AND g.permission_name=N'CONNECT')
             OR (g.class=100 AND g.permission_name=N'VIEW ANY DATABASE')))) AS UnexpectedPublicGrants,
+       (SELECT COUNT(*) FROM sys.databases WHERE database_id=3 AND state=0
+        AND is_trustworthy_on=0 AND is_db_chaining_on=0) AS ModelIsolationOk,
+       (SELECT COUNT(*) FROM sys.databases WHERE owner_sid=l.sid) AS OwnedDatabases,
        (SELECT COUNT(*) FROM model.sys.database_principals AS u
-        WHERE u.sid=l.sid AND u.type='S' AND u.principal_id>4) AS InheritedMappings,
+        WHERE u.sid=l.sid OR u.name=N'bs_rac_user') AS InheritedMappings,
        (SELECT COUNT(*) FROM model.sys.database_permissions AS g
         JOIN model.sys.database_principals AS u ON u.principal_id=g.grantee_principal_id
         WHERE u.name=N'guest' AND g.class=0 AND g.permission_name=N'CONNECT'
