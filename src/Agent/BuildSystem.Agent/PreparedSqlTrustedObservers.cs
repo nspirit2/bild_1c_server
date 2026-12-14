@@ -12,6 +12,8 @@ internal sealed class PreparedSqlTrustedObservers
     private readonly SqlDatabaseObserver sql;
     private readonly TimeSpan observationTimeout;
     private readonly InfobaseInventoryObserver rac;
+    private readonly InfobaseRegistrationObserver registration;
+    private readonly string expectedServer;
     private readonly TargetPresenceRequest request;
     private readonly InfobaseInventoryObserverCredentials observerCredential;
     private readonly string targetConnectionString;
@@ -19,7 +21,7 @@ internal sealed class PreparedSqlTrustedObservers
     internal SqlTargetNamespaceGuard Guard { get; }
 
     internal PreparedSqlTrustedObservers(TargetCreationTrustedAdapterOptions options, IProcessRunner runner,
-        TargetCreationIntent intent, InfobaseInventoryObserverCredentials observerCredential)
+        TargetCreationIntent intent, InfobaseInventoryObserverCredentials observerCredential, string racVersion)
     {
         if (!options.Enabled || !options.ExclusiveNamespaceConfirmed ||
             intent.CanonicalClusterId != options.CanonicalClusterId || intent.CanonicalSqlServerId != options.CanonicalSqlServerId ||
@@ -48,6 +50,17 @@ internal sealed class PreparedSqlTrustedObservers
             EndpointMappingId = options.RacObservationMappingId, CanonicalClusterId = options.CanonicalClusterId,
             RacClusterId = options.RacClusterId, WorkingDirectory = options.WorkingDirectory,
             Timeout = TimeSpan.FromSeconds(options.RacTimeoutSeconds)
+        });
+        expectedServer = options.SqlServer;
+        registration = new(runner, new()
+        {
+            Enabled = true, TrustedRacToolId = options.TrustedRacToolId, TrustedRacVersion = racVersion,
+            OutputProfileId = InfobaseRegistrationReadback.ObservedProfileId,
+            Endpoint = options.RacEndpoint, WorkingDirectory = options.WorkingDirectory,
+            Timeout = TimeSpan.FromSeconds(options.RacTimeoutSeconds), PhysicalClusterId = options.RacClusterId,
+            CanonicalClusterId = request.CanonicalClusterId, CanonicalSqlServerId = request.CanonicalSqlServerId,
+            RacEndpointMappingId = request.RacEndpointMappingId, SqlEndpointMappingId = request.SqlEndpointMappingId,
+            ExpectedSqlServer = expectedServer
         });
         sql = new SqlDatabaseObserver(OpenMaster, new()
         {
@@ -81,13 +94,24 @@ internal sealed class PreparedSqlTrustedObservers
             observed.Entries.Any(entry => string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase))) throw Unavailable();
     }
 
-    internal async Task DemandRacRegistrationAsync(Guid acknowledgedId, CancellationToken ct)
+    internal async Task DemandRacRegistrationAsync(Guid attemptId, Guid claimId, Guid acknowledgedId, CancellationToken ct)
     {
         var scope = new InfobaseInventoryReadbackScope(request.OperationId, request.FencingToken, request.TargetIncarnationId,
             request.CanonicalClusterId, request.RacEndpointMappingId, request.ReservationId, Guid.NewGuid(), name);
         var observed = await rac.ObserveAsync(scope, observerCredential, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         DemandExactRegistration(scope, observed, acknowledgedId);
+        var detail = new InfobaseRegistrationReadbackScope(request.OperationId, request.FencingToken,
+            request.TargetIncarnationId, request.ReservationId, request.CanonicalClusterId, request.CanonicalSqlServerId,
+            request.RacEndpointMappingId, request.SqlEndpointMappingId, attemptId, claimId, acknowledgedId,
+            Guid.NewGuid(), name, expectedServer, name);
+        var info = await registration.ObserveAsync(detail,
+            new(observerCredential.ClusterUser, observerCredential.ClusterPassword), ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (info.Scope != detail || info.ProfileId != InfobaseRegistrationReadback.ObservedProfileId ||
+            !info.ScheduledJobsBlocked || info.InfobaseId != acknowledgedId || info.InfobaseName != name ||
+            info.DatabaseName != name || info.SqlServer != expectedServer || info.Dbms != "MSSQLServer")
+            throw Unavailable();
     }
 
     // Summary identifies the registration, not its SQL endpoint or scheduled-job policy.

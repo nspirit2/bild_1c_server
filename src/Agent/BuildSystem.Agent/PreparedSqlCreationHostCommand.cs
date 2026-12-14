@@ -29,6 +29,10 @@ internal static class PreparedSqlCreationHostCommand
                 return await EmitAsync(output, "PreparedSqlCreationDisabled", 3);
             ct.ThrowIfCancellationRequested();
             if (permitId == Guid.Empty || !OperatingSystem.IsWindows()) throw new InvalidOperationException();
+            var version = System.Diagnostics.FileVersionInfo.GetVersionInfo(options.RacExecutable);
+            var racVersion = new Version(version.FileMajorPart, version.FileMinorPart,
+                version.FileBuildPart, version.FilePrivatePart).ToString();
+            if (racVersion != "8.3.22.2557") throw new InvalidOperationException();
             var login = PreparedSqlLoginPin.FromConfiguration(configuration["Agent:PreparedSqlExpectedLogin"]);
             var directory = configuration["Agent:DataDirectory"];
             if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory) ||
@@ -73,7 +77,7 @@ internal static class PreparedSqlCreationHostCommand
                     InheritedEnvironmentVariables = ["SystemRoot", "WINDIR", "TEMP", "TMP"], MaxOutputCharacters = 65536
                 });
                 var observers = new PreparedSqlTrustedObservers(options.ToAdapterOptions(), runner, local.Intent,
-                    ObservationCredentialStore.Load(directory));
+                    ObservationCredentialStore.Load(directory), racVersion);
                 var recipe = new RacInfobaseCreationRecipe(new()
                 {
                     TrustedRacToolId = TargetCreationOneShotHostOptions.TrustedToolId, CanonicalClusterId = options.CanonicalClusterId,
