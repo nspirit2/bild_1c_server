@@ -31,8 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Test operator UI behavior
-        run: node --test tests/stage-ui.test.cjs tests/creation-diagnostics-ui.test.cjs
+      - name: Test operator UI and observation closure runbook
+        run: node --test tests/stage-ui.test.cjs tests/creation-diagnostics-ui.test.cjs tests/observation-closure-runbook.test.mjs
       - name: Restore pinned dependencies
         run: dotnet restore BuildSystem.slnx --locked-mode
       - name: Restore pinned EF tooling
