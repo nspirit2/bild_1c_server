@@ -88,6 +88,11 @@ jobs:
             echo "::error title=Locked dependency restore failed::dotnet exit ${restore_status}; diagnostic codes: ${codes}. See the restore step log for details."
           fi
           exit "$restore_status"
+      - name: Check restricted RAC mapping in disposable SQL service
+        env:
+          BS_MAPPING_CI: job-service
+          BS_MAPPING_CONTAINER: ${{ job.services.sqlserver.id }}
+        run: dotnet test tests/BuildSystem.AgentTests/BuildSystem.AgentTests.csproj --configuration Release --no-restore --filter FullyQualifiedName~SqlPreparedRegistrationContainerTests --logger trx --results-directory TestResults
       - id: sql-tests
         run: dotnet test tests/BuildSystem.IntegrationTests/BuildSystem.IntegrationTests.csproj --configuration Release --no-restore --logger trx --results-directory TestResults
       - name: Report failed SQL test locations without input values
@@ -114,7 +119,9 @@ jobs:
               results.extend(ET.parse(path).getroot().findall('t:Results/t:UnitTestResult', ns))
           passed = sum(r.get('outcome') == 'Passed' for r in results)
           print(f'SQL TRX: {passed} passed / {len(results)} total')
-          assert len(results) >= 320, 'SQL suite missing expected test coverage'
+          mapping = [r for r in results if 'SqlPreparedRegistrationContainerTests.' in r.get('testName', '')]
+          assert len(mapping) == 1, 'Expected one SQL registration mapping test'
+          assert len(results) - len(mapping) >= 320, 'SQL suite missing expected test coverage'
           assert passed == len(results), 'SQL tests failed or were skipped'
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.sql-tests.outcome != 'skipped' && steps.sql-tests.outcome != '' }}

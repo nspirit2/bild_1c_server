@@ -1,0 +1,117 @@
+using System.Data;
+using BuildSystem.Agent.Tools;
+using Microsoft.Data.SqlClient;
+using Xunit;
+
+namespace BuildSystem.AgentTests;
+
+// Only the job-local disposable SQL Server service may run this fixture.
+// Its container owns the lifetime of the random database and login; never drop by name.
+public sealed class SqlPreparedRegistrationContainerTests
+{
+    private sealed class ContainerFactAttribute : FactAttribute
+    {
+        public ContainerFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("BS_MAPPING_CI") != "job-service")
+                Skip = "Requires the SQL integration job's disposable service.";
+        }
+    }
+
+    [ContainerFact]
+    public async Task Maps_only_fresh_database_and_denies_owner_rights()
+    {
+        Assert.Equal("true", Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
+        Assert.Equal("true", Environment.GetEnvironmentVariable("BUILDSYSTEM_TEST_SQL_ALLOW_CREATE"));
+        var container = Environment.GetEnvironmentVariable("BS_MAPPING_CONTAINER") ?? "";
+        Assert.Matches("^[0-9a-f]{64}$", container);
+        var cs = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BUILDSYSTEM_TEST_SQL"))
+            { Pooling = false, ConnectRetryCount = 0 };
+        Assert.Equal("localhost,1433", cs.DataSource);
+        Assert.Equal("master", cs.InitialCatalog);
+        await using var master = new SqlConnection(cs.ConnectionString);
+        await master.OpenAsync();
+        await using var command = master.CreateCommand();
+        command.CommandText = "SELECT CONVERT(nvarchar(128),SERVERPROPERTY('MachineName'))";
+        Assert.Equal(container[..12], (string?)await command.ExecuteScalarAsync(), ignoreCase: true);
+
+        var plan = SqlPreparedDatabaseCreationPlan.Create(Guid.NewGuid(), 128L * 1024 * 1024);
+        var name = plan.DatabaseName;
+        var login = $"rac_{Guid.NewGuid():N}";
+        var password = $"Ci!7{Guid.NewGuid():N}";
+        var marker = Guid.NewGuid();
+        command.CommandText = $"CREATE LOGIN [{login}] WITH PASSWORD=N'{password}', CHECK_POLICY=ON;";
+        await command.ExecuteNonQueryAsync();
+        command.CommandText = $"SELECT SUSER_SID(N'{login}')";
+        var sid = Assert.IsType<byte[]>(await command.ExecuteScalarAsync());
+        Assert.Equal(16, sid.Length);
+        // Linux container paths differ from the Windows-only creation batch.
+        command.CommandText = $"""
+            CREATE DATABASE [{name}]
+            ON PRIMARY (NAME=N'{name}', FILENAME=N'/var/opt/mssql/data/{name}.mdf', SIZE=8MB, MAXSIZE=96MB, FILEGROWTH=8MB)
+            LOG ON (NAME=N'{name}_log', FILENAME=N'/var/opt/mssql/data/{name}_log.ldf', SIZE=8MB, MAXSIZE=32MB, FILEGROWTH=8MB)
+            COLLATE Cyrillic_General_CI_AS;
+            """;
+        await command.ExecuteNonQueryAsync();
+        command.Parameters.Add("@marker", SqlDbType.UniqueIdentifier).Value = marker;
+        command.CommandText = $"""
+            DECLARE @rc int;
+            EXEC @rc=sys.sp_getapplock @Resource=N'BuildSystem:target-creation:{name}', @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=0;
+            IF @rc < 0 THROW 51000, 'Missing fixture lock.', 1;
+            EXEC [{name}].sys.sp_addextendedproperty @name=N'{SqlPreparedDatabaseReadback.MarkerPropertyName}', @value=@marker;
+            SELECT @@SPID, database_id, database_guid, family_guid, recovery_fork_guid
+            FROM sys.database_recovery_status WHERE database_id=DB_ID(N'{name}');
+            """;
+        await using var mapping = master.CreateCommand();
+        mapping.CommandText = SqlPreparedRegistrationUserBatch.Build(plan);
+        await using (var row = await command.ExecuteReaderAsync())
+        {
+            Assert.True(await row.ReadAsync());
+            mapping.Parameters.Add("@expectedSpid", SqlDbType.Int).Value = Convert.ToInt32(row.GetValue(0));
+            mapping.Parameters.Add("@databaseId", SqlDbType.Int).Value = row.GetInt32(1);
+            mapping.Parameters.Add("@databaseGuid", SqlDbType.UniqueIdentifier).Value = row.GetGuid(2);
+            mapping.Parameters.Add("@familyGuid", SqlDbType.UniqueIdentifier).Value = row.GetGuid(3);
+            mapping.Parameters.Add("@forkGuid", SqlDbType.UniqueIdentifier).Value = row.GetGuid(4);
+            Assert.False(await row.ReadAsync());
+        }
+        mapping.Parameters.Add("@registrationLogin", SqlDbType.NVarChar, 128).Value = login;
+        var sidPin = mapping.Parameters.Add("@expectedSid", SqlDbType.VarBinary, 16);
+        var markerPin = mapping.Parameters.Add("@preparationMarker", SqlDbType.UniqueIdentifier);
+        markerPin.Value = marker;
+        sidPin.Value = Guid.NewGuid().ToByteArray();
+        async Task Reject(string reason)
+        {
+            var ex = await Assert.ThrowsAsync<SqlException>(() => mapping.ExecuteNonQueryAsync());
+            Assert.Equal(51000, ex.Number);
+            Assert.Contains(reason, ex.Message);
+        }
+        await Reject("identity unavailable");
+        sidPin.Value = sid;
+        markerPin.Value = Guid.NewGuid();
+        await Reject("target mismatch");
+        markerPin.Value = marker;
+        await mapping.ExecuteNonQueryAsync();
+        await Reject("already mapped");
+        cs.InitialCatalog = name;
+        cs.UserID = login;
+        cs.Password = password;
+        await using var restricted = new SqlConnection(cs.ConnectionString);
+        await restricted.OpenAsync();
+        await using var probe = restricted.CreateCommand();
+        probe.CommandText = """
+            SELECT USER_NAME(), SCHEMA_NAME(), IS_MEMBER('db_owner'),
+                HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','ALTER'),
+                HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CONTROL'),
+                HAS_PERMS_BY_NAME(N'dbo','SCHEMA','ALTER');
+            """;
+        await using (var row = await probe.ExecuteReaderAsync())
+        {
+            Assert.True(await row.ReadAsync());
+            Assert.Equal("bs_rac_user", row.GetString(0));
+            Assert.Equal("bs_rac", row.GetString(1));
+            for (var i = 2; i < 6; i++) Assert.Equal(0, row.GetInt32(i));
+        }
+        probe.CommandText = "CREATE TABLE [bs_rac].[mapping_probe] (Id int NOT NULL);";
+        await probe.ExecuteNonQueryAsync();
+    }
+}
